@@ -107,7 +107,8 @@ run through `npx` exactly as in the examples above. The drift and
 `schema_not_object` rows are from 2026-10-19, when `1.0.0` was npm's `latest`
 for all four. The `fuzz` rows were re-run 2026-11-26 with v0.9.1 against npm's
 `latest` then (filesystem 2.4.0, everything 2.3.1, sequential-thinking 2.2.0,
-all published 2026-11-18).
+all published 2026-11-18); the `server-everything` rows again 2026-11-30 with
+v0.9.2.
 
 | What | Server | Result |
 | --- | --- | --- |
@@ -117,7 +118,8 @@ all published 2026-11-18).
 | `schema_not_object` | `server-filesystem` 2025.8.21 | 13 of 14 tools advertised `{"$schema": "…"}` and nothing else. Before 2026-10-19 mcpvet locked this and `check` printed OK |
 | | all four at `1.0.0` | 0 |
 | `fuzz` | `server-sequential-thinking` 2.2.0 | 1 tool, 46 cases, 0 findings |
-| | `server-everything` 2.3.1 | 22 tools, 102 cases, 1 false `rejected_valid` on `get-roots-list` (see Limitations); 7 tools not fuzzed because they need a client capability (see 2026-11-26) |
+| | `server-everything` 2.3.1 | 22 tools, 102 cases, 0 findings with v0.9.2; 8 tools not fuzzed because they asked the client for something (7 `-32021`, see 2026-11-26; `get-roots-list` `input_required`, see 2026-11-30) |
+| | `server-everything` 2.4.0 (npm `latest` on 2026-11-30) | 23 tools, 118 cases, 0 findings with v0.9.2; the same 8 not fuzzed |
 | | `server-filesystem` 2.4.0 (root: an empty temp dir) | 16 tools, 243 cases, 20 `rejected_valid` — see Limitations |
 
 `server-memory` was locked and checked but not fuzzed: its tools write to the
@@ -311,6 +313,35 @@ without `ping` that exits mid-call, which is still one `crash`. A mutation pass
 (the `ping` reply read as death again, the `-32021` check off, the wrong code,
 no stop after the first `-32021`) turns it red, 4 of 4.
 
+### Multi round-trip answers (2026-11-30)
+
+On MCP 2026-07-28 a tool can answer `tools/call` with `resultType:
+"input_required"` and a map of requests (`roots/list`, sampling, elicitation)
+the client must answer before it retries (schema `InputRequiredResult`,
+"Multi Round-Trip"). `server-everything`'s `get-roots-list` does this on every
+call. The go-sdk v1.7.0 client mcpvet uses cannot complete it (`unexpected end
+of JSON input` on `server-everything`), so v0.9.1 reported its schema-valid
+case as a false `rejected_valid`. mcpvet now reads the result on the wire, and
+a call that ends in an error after an `input_required` answer is listed under
+`not fuzzed` with the methods asked for, like `-32021`.
+
+| `fuzz`, `server-everything` | v0.9.1 | v0.9.2 |
+| --- | --- | --- |
+| 2.3.1 (22 tools, 102 cases) | 1 `rejected_valid` (`get-roots-list`) | 0 findings; `get-roots-list (input_required: roots/list)` under `not fuzzed` |
+| 2.4.0 (23 tools, 118 cases) | 1 `rejected_valid` (`get-roots-list`) | 0 findings; same |
+
+`regress_2026_11_30_test.go` fails on v0.9.1: the test server's `roots` tool
+answers every call with an `InputRequiredResult` asking for `roots/list`, with
+and without `ping`. Against that server the v1.7.0 client answers and retries
+until it gives up (`multi-round-trip: exceeded maximum retries (10)`), a
+different error from the one `server-everything` gives, and both were the same
+false `rejected_valid`. A control in the same test checks that the tools after
+it are still fuzzed. A mutation pass (the check off, the
+`resultType` misspelled, no methods recorded) turns it red, 3 of 3. A fourth
+mutant survives: dropping the reset of the mark before each call. No test yet
+drives an `input_required` answer that the SDK then completes, which is the
+case that reset exists for.
+
 ### Tool names the API refuses (2026-11-24)
 
 The Anthropic Messages API's tool definition says the name "Must match the
@@ -451,9 +482,10 @@ claude plugin eval . --ablation with-without --no-publish
   tool.
 - **mcpvet's client does not complete a multi-round-trip call.** On MCP
   2026-07-28 a tool can answer `resultType: "input_required"` (it asks the
-  client for roots, say) instead of a result. The go-sdk v1.7.0 client fails to
-  decode that answer, so `server-everything`'s `get-roots-list` shows as a
-  false `rejected_valid`. `-skip get-roots-list` until the SDK handles it.
+  client for roots, say) instead of a result. The go-sdk v1.7.0 client does
+  not complete it, so such a tool is listed under `not fuzzed` and none of its
+  bugs are seen. go-sdk's client retries these results from v1.9.0-pre.1
+  (2026-11-17); mcpvet stays on a released SDK.
 - **Tools that need a client capability are not fuzzed.** A tool that answers
   `-32021` is listed under `not fuzzed` with the capabilities it asked for.
   Its other cases are not run, so none of its bugs are seen.
