@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -347,6 +348,19 @@ func main() {
 			})
 	}
 
+	// MCPVET_INPUT_REQUIRED adds a tool that, like server-everything 2.3.1's
+	// get-roots-list, answers every call with an MCP 2026-07-28 multi
+	// round-trip result: resultType "input_required" and a roots/list request
+	// the client must answer before retrying. inputRequiredConn rewrites the
+	// marker result on the wire, since the SDK cannot produce that result.
+	if os.Getenv("MCPVET_INPUT_REQUIRED") != "" {
+		mcp.AddTool(s, &mcp.Tool{Name: "roots", Description: "Lists the client's roots."},
+			func(ctx context.Context, req *mcp.CallToolRequest, a lookupArgs) (*mcp.CallToolResult, any, error) {
+				return text(inputRequiredMarker), nil, nil
+			})
+		transport = inputRequiredTransport{transport}
+	}
+
 	// MCPVET_HANG_LIST answers initialize and then never answers tools/list.
 	if os.Getenv("MCPVET_HANG_LIST") != "" {
 		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -390,6 +404,26 @@ func (c taskOnlyConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 				}
 			}
 		}
+	}
+	return c.Connection.Write(ctx, msg)
+}
+
+const inputRequiredMarker = "mcpvet-testserver-input-required"
+
+type inputRequiredTransport struct{ mcp.Transport }
+
+func (t inputRequiredTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	c, err := t.Transport.Connect(ctx)
+	return inputRequiredConn{c}, err
+}
+
+type inputRequiredConn struct{ mcp.Connection }
+
+// Write replaces a result carrying inputRequiredMarker with an
+// InputRequiredResult (schema 2026-07-28, "Multi Round-Trip").
+func (c inputRequiredConn) Write(ctx context.Context, msg jsonrpc.Message) error {
+	if r, ok := msg.(*jsonrpc.Response); ok && strings.Contains(string(r.Result), inputRequiredMarker) {
+		r.Result = json.RawMessage(`{"resultType":"input_required","inputRequests":{"r1":{"method":"roots/list","params":{}}},"requestState":"opaque"}`)
 	}
 	return c.Connection.Write(ctx, msg)
 }

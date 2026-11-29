@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,7 +45,9 @@ type Report struct {
 	// NeedsClient are tools that answered MCP's -32021
 	// MissingRequiredClientCapabilityError: they need a client capability
 	// (elicitation, sampling, ...) mcpvet's client does not declare, so fuzz
-	// stops calling them. Each entry is "tool (capability, ...)".
+	// stops calling them. Each entry is "tool (capability, ...)". Tools that
+	// answered a 2026-07-28 input_required result the SDK client could not
+	// complete are listed the same way, as "tool (input_required: method)".
 	NeedsClient []string `json:"needs_client,omitempty"`
 	// NotRun are tools fuzz never called because the server crashed and
 	// did not start again (RestartError says why).
@@ -237,7 +240,7 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 				return nil, err
 			}
 			report.CaseCount++
-			f := runCase(ctx, session, s.Name, c, opts.Timeout)
+			f := runCase(ctx, session, tap, s.Name, c, opts.Timeout)
 			if f == nil {
 				continue
 			}
@@ -259,9 +262,11 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 	return report, nil
 }
 
-func runCase(ctx context.Context, session *mcp.ClientSession, tool string, c Case, timeout time.Duration) *Finding {
+func runCase(ctx context.Context, session *mcp.ClientSession, tap *taskTap, tool string, c Case, timeout time.Duration) *Finding {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	tap.takeInputRequired() // cases run one at a time; drop a stale mark
 
 	res, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: tool, Arguments: c.Args})
 	if callCtx.Err() == context.DeadlineExceeded {
@@ -271,6 +276,12 @@ func runCase(ctx context.Context, session *mcp.ClientSession, tool string, c Cas
 	if err != nil {
 		if caps, ok := missingClientCapability(err); ok {
 			return &Finding{tool, c.Name, needsClient, caps, false}
+		}
+		// The server answered with a 2026-07-28 multi round-trip result the
+		// SDK client could not complete: it asked the client for input, which
+		// says nothing about how it handles this input.
+		if methods := tap.takeInputRequired(); methods != "" {
+			return &Finding{tool, c.Name, needsClient, "input_required: " + methods, false}
 		}
 		// Transport death (the session is gone) is a crash; a JSON-RPC error
 		// response means the server is alive and answered, which for a
@@ -383,6 +394,9 @@ type taskTap struct {
 	mcp.Connection
 	mu      sync.Mutex
 	support map[string]string
+	// inputRequired holds the request methods of the last InputRequiredResult
+	// read (resultType "input_required", schema 2026-07-28), "" if none.
+	inputRequired string
 }
 
 func (c *taskTap) Read(ctx context.Context) (jsonrpc.Message, error) {
@@ -396,6 +410,27 @@ func (c *taskTap) Read(ctx context.Context) (jsonrpc.Message, error) {
 				} `json:"execution"`
 			} `json:"tools"`
 		}
+		var mrtr struct {
+			ResultType    string `json:"resultType"`
+			InputRequests map[string]struct {
+				Method string `json:"method"`
+			} `json:"inputRequests"`
+		}
+		if json.Unmarshal(r.Result, &mrtr) == nil && mrtr.ResultType == "input_required" {
+			methods := []string{}
+			for _, ir := range mrtr.InputRequests {
+				if m := SafeText(ir.Method); m != "" && !slices.Contains(methods, m) {
+					methods = append(methods, m)
+				}
+			}
+			sort.Strings(methods)
+			if len(methods) == 0 {
+				methods = []string{"no request named"}
+			}
+			c.mu.Lock()
+			c.inputRequired = strings.Join(methods, ", ")
+			c.mu.Unlock()
+		}
 		if json.Unmarshal(r.Result, &res) == nil {
 			c.mu.Lock()
 			for _, t := range res.Tools {
@@ -407,6 +442,15 @@ func (c *taskTap) Read(ctx context.Context) (jsonrpc.Message, error) {
 		}
 	}
 	return msg, err
+}
+
+// takeInputRequired returns and clears the last input_required mark.
+func (c *taskTap) takeInputRequired() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.inputRequired
+	c.inputRequired = ""
+	return m
 }
 
 func (c *taskTap) get(name string) string {
