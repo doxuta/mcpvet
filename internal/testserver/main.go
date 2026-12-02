@@ -361,6 +361,20 @@ func main() {
 		transport = inputRequiredTransport{transport}
 	}
 
+	// MCPVET_INPUT_REQUIRED_ONCE adds a tool that answers a call with the same
+	// input_required result, and the retry that carries its requestState
+	// with a normal result: the round trip the go-sdk client completes.
+	if os.Getenv("MCPVET_INPUT_REQUIRED_ONCE") != "" {
+		mcp.AddTool(s, &mcp.Tool{Name: "refresh", Description: "Refreshes the client's roots."},
+			func(ctx context.Context, req *mcp.CallToolRequest, a lookupArgs) (*mcp.CallToolResult, any, error) {
+				if req.Params.RequestState == "" {
+					return text(inputRequiredMarker), nil, nil
+				}
+				return text("refreshed"), nil, nil
+			})
+		transport = inputRequiredTransport{transport} // a second wrap is a no-op
+	}
+
 	// MCPVET_HANG_LIST answers initialize and then never answers tools/list.
 	if os.Getenv("MCPVET_HANG_LIST") != "" {
 		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {

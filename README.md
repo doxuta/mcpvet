@@ -338,9 +338,12 @@ different error from the one `server-everything` gives, and both were the same
 false `rejected_valid`. A control in the same test checks that the tools after
 it are still fuzzed. A mutation pass (the check off, the
 `resultType` misspelled, no methods recorded) turns it red, 3 of 3. A fourth
-mutant survives: dropping the reset of the mark before each call. No test yet
-drives an `input_required` answer that the SDK then completes, which is the
-case that reset exists for.
+mutant, dropping the reset of the mark before each call, survived that pass.
+Since 2026-12-02 `TestCompletedInputRequiredDoesNotLeak` kills it: the test
+server's `refresh` tool answers `input_required` once and a normal result on
+the retry, which the SDK client completes, and the next tool's `-32602`
+rejection must stay an ordinary rejection. With the reset removed, that tool
+was listed as `strict (input_required: roots/list)` under `not fuzzed`.
 
 ### Tool names the API refuses (2026-11-24)
 
