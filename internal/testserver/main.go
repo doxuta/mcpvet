@@ -59,7 +59,16 @@ func main() {
 	if os.Getenv("MCPVET_MANY_TOOLS") != "" {
 		opts = &mcp.ServerOptions{PageSize: 5}
 	}
+	if os.Getenv("MCPVET_SKILLS") != "" {
+		if opts == nil {
+			opts = &mcp.ServerOptions{}
+		}
+		opts.Capabilities = skillCapabilities()
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "testserver", Version: "v1.0.0"}, opts)
+	if os.Getenv("MCPVET_SKILLS") != "" {
+		addSkills(s, os.Getenv("MCPVET_SKILL_DRIFT") != "")
+	}
 
 	desc := "Greet a person by name."
 	if os.Getenv("MCPVET_DEMO_DRIFT") != "" {

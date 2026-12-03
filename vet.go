@@ -98,6 +98,9 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 		opts.StartTimeout = 60 * time.Second
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcpvet", Version: "v0.1.0"}, nil)
+	if err := mcp.AddSendingCustomMethod[*skillsListParams, *skillsListResult](client, "skills/list"); err != nil {
+		return nil, err
+	}
 	tap := &taskTap{support: map[string]string{}}
 	// connect starts the server; fuzz calls it again after a crash.
 	// The handshake and the listing are bounded too: a command that never
@@ -143,6 +146,12 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 		tools = append(tools, t)
 	}
 
+	var skills []SkillLock
+	var skillsErr error
+	if declaresSkills(session) {
+		skills, skillsErr = listSkills(listCtx, session)
+	}
+
 	skip := map[string]bool{}
 	for _, s := range opts.SkipTools {
 		skip[s] = true
@@ -163,6 +172,11 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 		Server:    info,
 		ToolCount: len(surfaces),
 		Lock:      BuildLock(info, surfaces),
+	}
+	report.Lock.Skills = skills
+	if skillsErr != nil {
+		report.Findings = append(report.Findings, Finding{"skills/list", "skills", "skills_unlisted",
+			"server declares " + skillsExtension + " but skills/list failed: " + SafeText(skillsErr.Error()), true})
 	}
 	// A schema nothing can be generated from is checked without calling the
 	// tool, so lock and check report it too: the agent sees no parameters.

@@ -21,6 +21,8 @@ type Lock struct {
 	Version int        `json:"version"`
 	Server  ServerInfo `json:"server"`
 	Tools   []ToolLock `json:"tools"`
+	// Skills are the server's Skills over MCP, when it declares them.
+	Skills []SkillLock `json:"skills,omitempty"`
 }
 
 // ServerInfo identifies the server that produced the lock.
@@ -160,7 +162,7 @@ func Diff(old, new Lock) []Drift {
 			out = append(out, Drift{t.Name, "removed", "tool disappeared from the server"})
 		}
 	}
-	return out
+	return append(out, diffSkills(old.Skills, new.Skills)...)
 }
 
 // Breaking reports whether a drift breaks callers (as opposed to a cosmetic
@@ -169,7 +171,8 @@ func Diff(old, new Lock) []Drift {
 // (clients decide retries and approval prompts from the hints).
 func (d Drift) Breaking() bool {
 	switch d.Kind {
-	case "removed", "required_changed", "task_support_changed", "annotations_changed":
+	case "removed", "required_changed", "task_support_changed", "annotations_changed",
+		"skill_removed", "skill_frontmatter_changed", "skill_files_changed":
 		return true
 	case "schema_changed":
 		return strings.Contains(d.Detail, "shape changed")
