@@ -64,8 +64,8 @@ func main() {
 
 	if mode == "lock" {
 		die(mcpvet.WriteLock(*lockPath, report.Lock))
-		fmt.Printf("mcpvet: locked %d tools from %s %s → %s\n",
-			report.ToolCount, mcpvet.SafeText(report.Server.Name), mcpvet.SafeText(report.Server.Version), *lockPath)
+		fmt.Printf("mcpvet: locked %d tools%s from %s %s → %s\n",
+			report.ToolCount, skillCount(report), mcpvet.SafeText(report.Server.Name), mcpvet.SafeText(report.Server.Version), *lockPath)
 		for _, f := range report.Findings {
 			fmt.Fprintf(os.Stderr, "mcpvet: warning: %s: %s\n", mcpvet.SafeText(f.Tool), f.Detail)
 		}
@@ -122,12 +122,20 @@ func misplacedFlags(fs *flag.FlagSet, mode string, serverArgs []string) error {
 	return nil
 }
 
+// skillCount names the locked skills, if the server declares any.
+func skillCount(r *mcpvet.Report) string {
+	if n := len(r.Lock.Skills); n > 0 {
+		return fmt.Sprintf(" and %d skill(s)", n)
+	}
+	return ""
+}
+
 // printReport writes the human-facing report. Every name here is a name the
 // audited server chose, so it goes through mcpvet.SafeText; the Detail fields
 // are mcpvet's own text with the server's values already escaped inside them,
 // and keep their layout.
 func printReport(w io.Writer, r *mcpvet.Report, mode string) {
-	fmt.Fprintf(w, "mcpvet: %s %s — %d tools", mcpvet.SafeText(r.Server.Name), mcpvet.SafeText(r.Server.Version), r.ToolCount)
+	fmt.Fprintf(w, "mcpvet: %s %s — %d tools%s", mcpvet.SafeText(r.Server.Name), mcpvet.SafeText(r.Server.Version), r.ToolCount, skillCount(r))
 	if mode == "fuzz" {
 		fmt.Fprintf(w, ", %d generated cases", r.CaseCount)
 	}

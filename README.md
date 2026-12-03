@@ -3,7 +3,9 @@
 **`go vet` for MCP servers.** A static Go binary for CI that snapshots an MCP
 server's tool surface into a lockfile, fails the build when it silently
 changes, and fuzzes every tool with inputs generated from that tool's own
-JSON Schema.
+JSON Schema. Since v0.10.0 the lockfile also pins the skills a server ships
+over MCP (frontmatter and file manifest), the instructions Claude Code 2.1.332+
+loads as `server:skill`.
 
 Your agent trusts whatever tool descriptions and schemas a server hands it, at
 every startup. Nothing pins them. A server that quietly rewrites a tool
@@ -313,6 +315,50 @@ without `ping` that exits mid-call, which is still one `crash`. A mutation pass
 (the `ping` reply read as death again, the `-32021` check off, the wrong code,
 no stop after the first `-32021`) turns it red, 4 of 4.
 
+### Skills over MCP (2026-12-03)
+
+The [Skills extension](https://github.com/modelcontextprotocol/ext-skills)
+(`io.modelcontextprotocol/skills`, beta) lets a server ship skills: `skills/list`
+returns each skill's full frontmatter and a manifest of every file's URI,
+SHA-256 digest and size. Claude Code loads them since 2.1.332. The spec says a
+host's persisted approval "MUST bind to the complete set of file URIs and
+digests", and before v0.10.0 mcpvet's lock held tools only: a server could
+rewrite a skill's instructions, or add `allowed-tools: Bash` to it, and
+`mcpvet check` stayed green.
+
+When the server declares the extension, mcpvet now follows `skills/list` to the
+last page and locks each skill by URI (names are not unique): a hash of the
+whole frontmatter, a hash of the sorted manifest, and the file count, or
+`dynamic` when the server declares generated content. A removed skill, a
+changed frontmatter and a changed manifest are breaking drift; a new skill is
+not. A server that declares no skills writes the same lockfile as before.
+
+Against [mcpskills](https://github.com/panyam/mcpkit/tree/main/cmd/mcpskills)
+v0.8.25 (`mcpskills serve`, an independent Go implementation that passes the
+conformance suite's server scenarios), serving one two-file skill. It speaks
+HTTP only, so mcpvet reached it through a 40-line stdio-to-HTTP relay that
+passes JSON-RPC messages through unchanged. Then the checklist gained a line
+and the frontmatter gained `allowed-tools: Bash`, and the server restarted:
+
+```
+$ mcpvet lock -lock sk.lock.json -- ./relay http://127.0.0.1:18931/mcp
+mcpvet: locked 0 tools and 1 skill(s) from mcpskills 0.1.0 → sk.lock.json
+$ mcpvet check -lock sk.lock.json -- ./relay http://127.0.0.1:18931/mcp
+mcpvet: mcpskills 0.1.0 — 0 tools and 1 skill(s)
+
+DRIFT vs lockfile:
+ ! skill://code-review/SKILL.md skill_frontmatter_changed frontmatter rewritten — review description and allowed-tools before the agent loads it
+ ! skill://code-review/SKILL.md skill_files_changed  skill files changed (2 file(s) → 2 file(s)) — the instructions the model loads are not the ones you approved
+exit 1
+```
+
+`regress_2026_12_03_test.go` fails on v0.9.2: the test server serves two skills
+on two pages of `skills/list` (one with a manifest, one `dynamic`), and a drift
+mode rewrites the checklist and adds `allowed-tools`. A mutation pass turns it
+red 5 of 5: the second page not followed, the skill drifts not breaking, only
+`description` hashed instead of the whole frontmatter, the capability gate off,
+and skills keyed by name instead of URI.
+
 ### Multi round-trip answers (2026-11-30)
 
 On MCP 2026-07-28 a tool can answer `tools/call` with `resultType:
@@ -476,6 +522,15 @@ claude plugin eval . --ablation with-without --no-publish
 
 ## Limitations
 
+- **Skills are locked, not verified.** mcpvet pins what `skills/list` declares;
+  it does not `resources/read` the files to check that the bytes served match
+  the declared digests and sizes. `mcpskills inspect` from
+  [panyam/mcpkit](https://github.com/panyam/mcpkit) does that check today.
+  A `dynamic` skill pins only its frontmatter. Skills are listed only on
+  servers that declare the extension, and `resources/directory/read` is not
+  used. The extension is beta; the wire types are hand-written until a go-sdk
+  release ships its own `extensions/skills`.
+
 - **Semantic constraints are invisible to a schema.** The `server-filesystem`
   findings (10 on 1.0.0, 20 on 2.4.0) are valid-shaped paths that the server
   refuses under the allowed root, for example `ENOENT` on a file that does not
@@ -576,7 +631,10 @@ claude plugin eval . --ablation with-without --no-publish
 của một MCP server vào lockfile, CI sẽ fail khi server âm thầm đổi schema hay
 đổi mô tả tool (kiểu rug-pull chèn lệnh vào agent), đồng thời sinh input từ
 chính JSON Schema của tool — hợp lệ, biên, và độc hại — để bắt handler nào
-nhận cả thứ mà schema của nó cấm, hoặc treo không trả lời.
+nhận cả thứ mà schema của nó cấm, hoặc treo không trả lời. Từ v0.10.0,
+lockfile còn khóa cả các skill mà server phát qua MCP (frontmatter và manifest
+digest của từng file): server đổi nội dung skill hay thêm `allowed-tools` là
+`mcpvet check` fail.
 
 MIT © Xuan Tai Doan — built with an AI coding agent under human review.
 Uses the official [modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk).
