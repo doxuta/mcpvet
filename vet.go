@@ -97,11 +97,27 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 	if opts.StartTimeout <= 0 {
 		opts.StartTimeout = 60 * time.Second
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "mcpvet", Version: "v0.1.0"}, nil)
+	tap := &taskTap{support: map[string]string{}}
+	client := mcp.NewClient(&mcp.Implementation{Name: "mcpvet", Version: "v0.1.0"}, &mcp.ClientOptions{
+		// Declaring elicitation lets a tool that asks the user run instead of
+		// answering -32021. Nobody is there to ask, so every request is
+		// declined: a fuzzer never invents a user's answer. Roots is the SDK
+		// default, kept as it was.
+		Capabilities: &mcp.ClientCapabilities{
+			RootsV2: &mcp.RootCapabilities{ListChanged: true},
+			Elicitation: &mcp.ElicitationCapabilities{
+				Form: &mcp.FormElicitationCapabilities{},
+				URL:  &mcp.URLElicitationCapabilities{},
+			},
+		},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			tap.markDeclined()
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		},
+	})
 	if err := mcp.AddSendingCustomMethod[*skillsListParams, *skillsListResult](client, "skills/list"); err != nil {
 		return nil, err
 	}
-	tap := &taskTap{support: map[string]string{}}
 	// connect starts the server; fuzz calls it again after a crash.
 	// The handshake and the listing are bounded too: a command that never
 	// answers initialize (a server waiting on a prompt, or not an MCP server
@@ -283,6 +299,10 @@ func runCase(ctx context.Context, session *mcp.ClientSession, tap *taskTap, tool
 	tap.takeInputRequired() // cases run one at a time; drop a stale mark
 
 	res, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: tool, Arguments: c.Args})
+	// A tool that asked the user and was declined may fail the call on its
+	// own terms: that is the tool reacting to the user, not to its input.
+	// Taking the mark here also clears it for the next case.
+	declined := tap.takeDeclined()
 	if callCtx.Err() == context.DeadlineExceeded {
 		return &Finding{tool, c.Name, "hang",
 			fmt.Sprintf("no response within %s — an agent would stall here", timeout), true}
@@ -290,6 +310,9 @@ func runCase(ctx context.Context, session *mcp.ClientSession, tap *taskTap, tool
 	if err != nil {
 		if caps, ok := missingClientCapability(err); ok {
 			return &Finding{tool, c.Name, needsClient, caps, false}
+		}
+		if declined && !sessionDied(ctx, session, err) {
+			return nil
 		}
 		// The server answered with a 2026-07-28 multi round-trip result the
 		// SDK client could not complete: it asked the client for input, which
@@ -319,7 +342,7 @@ func runCase(ctx context.Context, session *mcp.ClientSession, tap *taskTap, tool
 	case ExpectAccept:
 		// A handler that errors on input its own schema accepts is broken in
 		// the direction that silently passed before this check existed.
-		if res != nil && res.IsError {
+		if res != nil && res.IsError && !declined {
 			return &Finding{tool, c.Name, "rejected_valid",
 				"server returned a tool error for input its own schema accepts", false}
 		}
@@ -411,6 +434,23 @@ type taskTap struct {
 	// inputRequired holds the request methods of the last InputRequiredResult
 	// read (resultType "input_required", schema 2026-07-28), "" if none.
 	inputRequired string
+	// declined is set when the client declined an elicitation request.
+	declined bool
+}
+
+func (c *taskTap) markDeclined() {
+	c.mu.Lock()
+	c.declined = true
+	c.mu.Unlock()
+}
+
+// takeDeclined returns and clears the declined mark.
+func (c *taskTap) takeDeclined() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.declined
+	c.declined = false
+	return d
 }
 
 func (c *taskTap) Read(ctx context.Context) (jsonrpc.Message, error) {

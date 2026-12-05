@@ -110,7 +110,7 @@ run through `npx` exactly as in the examples above. The drift and
 for all four. The `fuzz` rows were re-run 2026-11-26 with v0.9.1 against npm's
 `latest` then (filesystem 2.4.0, everything 2.3.1, sequential-thinking 2.2.0,
 all published 2026-11-18); the `server-everything` rows again 2026-11-30 with
-v0.9.2 and 2026-12-04 with v0.10.1.
+v0.9.2, 2026-12-04 with v0.10.1 and 2026-12-05 with v0.11.0.
 
 | What | Server | Result |
 | --- | --- | --- |
@@ -120,8 +120,8 @@ v0.9.2 and 2026-12-04 with v0.10.1.
 | `schema_not_object` | `server-filesystem` 2025.8.21 | 13 of 14 tools advertised `{"$schema": "…"}` and nothing else. Before 2026-10-19 mcpvet locked this and `check` printed OK |
 | | all four at `1.0.0` | 0 |
 | `fuzz` | `server-sequential-thinking` 2.2.0 | 1 tool, 46 cases, 0 findings |
-| | `server-everything` 2.3.1 | 22 tools, 102 cases, 0 findings with v0.10.1; 7 tools not fuzzed because they asked the client for a capability (`-32021`, see 2026-11-26). `get-roots-list` (`input_required`) was the eighth until v0.10.1, see 2026-11-30 |
-| | `server-everything` 2.4.0 (npm `latest` on 2026-12-04) | 23 tools, 118 cases, 0 findings with v0.10.1; the same 7 not fuzzed |
+| | `server-everything` 2.3.1 | 22 tools, 131 cases, 0 findings with v0.11.0; 4 tools not fuzzed because they asked the client for sampling or the tasks extension (`-32021`, see 2026-11-26). The 3 elicitation tools were not fuzzed until v0.11.0 (see 2026-12-05), `get-roots-list` (`input_required`) until v0.10.1 (see 2026-11-30) |
+| | `server-everything` 2.4.0 (npm `latest` on 2026-12-04) | 23 tools, 147 cases, 0 findings with v0.11.0; the same 4 not fuzzed |
 | | `server-filesystem` 2.4.0 (root: an empty temp dir) | 16 tools, 243 cases, 20 `rejected_valid` — see Limitations |
 
 `server-memory` was locked and checked but not fuzzed: its tools write to the
@@ -380,8 +380,9 @@ releases of `server-everything`:
 | 2.3.1 (22 tools, 102 cases) | 0 findings, 8 not fuzzed incl. `get-roots-list (input_required: roots/list)` | 0 findings, 7 not fuzzed (the `-32021` tools) |
 | 2.4.0 (23 tools, 118 cases) | same | same |
 
-The other 7 still are not fuzzed: they need elicitation or sampling, which
-mcpvet's client does not declare. A lockfile written by v0.10.0 checks clean on
+The other 7 still were not fuzzed: they need elicitation or sampling, which
+mcpvet's client did not declare. Since v0.11.0 the 3 that need only
+elicitation are (see 2026-12-05). A lockfile written by v0.10.0 checks clean on
 v0.10.1: the test server in 8 modes (plain, skills, `input_required` always
 and once, elicitation, task-required, `const`, many tools) was locked with
 v0.10.0 and checked with v0.10.1, exit 0 each. In 12 modes both versions write
@@ -408,6 +409,49 @@ server's `refresh` tool answers `input_required` once and a normal result on
 the retry, which the SDK client completes, and the next tool's `-32602`
 rejection must stay an ordinary rejection. With the reset removed, that tool
 was listed as `strict (input_required: roots/list)` under `not fuzzed`.
+
+### Tools that ask the user (2026-12-05)
+
+A tool can ask the user before it acts: elicitation, a form or a URL to open.
+Through v0.10.1 mcpvet's client declared no elicitation, so such a tool answered
+every case with `-32021` and was listed under `not fuzzed`: none of its input
+handling was seen. Since v0.11.0 the client declares elicitation, both
+`form` and `url`, and **declines every request**. Nobody is there to answer,
+and a fuzzer that accepted with invented fields would be testing its own
+inventions. Sampling is still not declared: any answer would be made-up model
+output, and the SDK marks sampling deprecated.
+
+A tool may fail the call after a decline, with `isError` or a JSON-RPC error.
+That is the tool reacting to the user, not refusing valid input, so it is not a
+`rejected_valid`. A case that ends in a hang or a dead session is still a
+finding, and so is a schema-invalid case the tool accepts.
+
+| `fuzz`, `server-everything` | v0.10.1 | v0.11.0 |
+| --- | --- | --- |
+| 2.3.1 (22 tools) | 102 cases, 0 findings, 7 not fuzzed | 131 cases, 0 findings, 4 not fuzzed |
+| 2.4.0 (23 tools) | 118 cases, 0 findings, 7 not fuzzed | 147 cases, 0 findings, 4 not fuzzed |
+
+Fuzzed now: `trigger-elicitation-request`, `trigger-multi-step-elicitation`,
+`trigger-url-elicitation`. On 2.4.0 a build that logs each decline counted 19
+of them over those 3 tools' 29 cases. Still listed: `trigger-sampling-request`
+(sampling), `simulate-research-query`, `trigger-sampling-request-async` and
+`trigger-elicitation-request-async` (the tasks extension, which mcpvet does
+not declare).
+
+`regress_2026_12_05_test.go` fails on v0.10.1: the test server's `confirm`
+sends `elicitation/create` (on MCP 2025-11-25) and answers a decline with
+`isError`; `confirm_strict` asks through an `input_required` result (on
+2026-07-28 and on 2025-11-25) and answers a decline with a JSON-RPC error. On
+v0.10.1 both are listed under `not fuzzed`. A mutation pass (handler removed,
+the `isError` gate off, the JSON-RPC error gate off) turns it red, 3 of 3.
+
+A lockfile written by v0.10.1 checks clean on v0.11.0: the test server in 10
+modes (plain, skills, `input_required` always and once, `-32021` elicitation,
+task-required, `const`, many tools, the new elicitation tools, 2025-11-25) and
+`server-everything` 2.3.1 and 2.4.0 were locked with v0.10.1 and checked with
+v0.11.0, exit 0 each, and in those 10 modes both versions write byte-identical
+lockfiles. Declaring elicitation changes what a server sees at `initialize`;
+a server that lists different tools to such a client would show drift once.
 
 ### Tool names the API refuses (2026-11-24)
 
@@ -560,12 +604,20 @@ claude plugin eval . --ablation with-without --no-publish
   On MCP 2026-07-28 a tool can answer `resultType: "input_required"` (it asks
   the client for roots, say) instead of a result. Since v0.10.1 (go-sdk v1.9.0)
   mcpvet's client answers and retries, so `server-everything`'s
-  `get-roots-list` is fuzzed. A tool that keeps asking past the SDK's 10
-  retries, or asks for elicitation or sampling, is still listed under
-  `not fuzzed` and none of its bugs are seen.
-- **Tools that need a client capability are not fuzzed.** A tool that answers
-  `-32021` is listed under `not fuzzed` with the capabilities it asked for.
-  Its other cases are not run, so none of its bugs are seen.
+  `get-roots-list` is fuzzed, and since v0.11.0 an elicitation request is
+  answered with a decline. A tool that keeps asking past the SDK's 10
+  retries, or asks for sampling, is still listed under `not fuzzed` and none
+  of its bugs are seen.
+- **Tools that need a client capability are not fuzzed.** mcpvet declares
+  roots and elicitation, nothing else. A tool that answers `-32021` (for
+  sampling or the tasks extension, say) is listed under `not fuzzed` with the
+  capabilities it asked for. Its other cases are not run, so none of its bugs
+  are seen.
+- **Every elicitation is declined, so only the decline path is fuzzed.** What a
+  tool does with the user's accepted answer is never reached. A tool that fails
+  a valid case after a decline is not reported, even if it would also have
+  failed without asking. A decline that arrives after its call timed out is
+  counted against the next case.
 - **A keyword the generator does not model costs an assertion, silently.**
   Accept and reject expectations are also graded by
   [google/jsonschema-go](https://github.com/google/jsonschema-go), and a

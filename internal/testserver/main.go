@@ -65,6 +65,14 @@ func main() {
 		}
 		opts.Capabilities = skillCapabilities()
 	}
+	// MCPVET_OLD_PROTOCOL speaks MCP 2025-11-25, where a server may still send
+	// elicitation/create while it serves a call.
+	if os.Getenv("MCPVET_OLD_PROTOCOL") != "" {
+		if opts == nil {
+			opts = &mcp.ServerOptions{}
+		}
+		opts.SupportedProtocolVersions = []string{"2025-11-25"}
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "testserver", Version: "v1.0.0"}, opts)
 	if os.Getenv("MCPVET_SKILLS") != "" {
 		addSkills(s, os.Getenv("MCPVET_SKILL_DRIFT") != "")
@@ -357,6 +365,45 @@ func main() {
 			})
 	}
 
+	// MCPVET_ELICIT adds two tools that ask the user before they act, like
+	// server-everything's trigger-elicitation-request: confirm sends
+	// elicitation/create and answers a decline with a tool error (isError);
+	// confirm_strict asks through a multi round-trip result and answers a
+	// decline with a JSON-RPC error. Both answer -32021 to a client that did not
+	// declare elicitation. confirm works only with MCPVET_OLD_PROTOCOL: on
+	// 2026-07-28 the SDK refuses the server-sent request.
+	if os.Getenv("MCPVET_ELICIT") != "" {
+		ask := &mcp.ElicitParams{Message: "Look this city up?", RequestedSchema: map[string]any{
+			"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}}}
+		mcp.AddTool(s, &mcp.Tool{Name: "confirm", Description: "Looks a city up after the user agrees."},
+			func(ctx context.Context, req *mcp.CallToolRequest, a lookupArgs) (*mcp.CallToolResult, any, error) {
+				if err := needsElicitation(req); err != nil {
+					return nil, nil, err
+				}
+				r, err := req.Session.Elicit(ctx, ask)
+				if err != nil {
+					return nil, nil, err
+				}
+				if r.Action != "accept" {
+					return nil, nil, errors.New("not looked up: the user did not agree")
+				}
+				return text("looked up " + a.City), nil, nil
+			})
+		mcp.AddTool(s, &mcp.Tool{Name: "confirm_strict", Description: "Looks a city up after the user agrees."},
+			func(ctx context.Context, req *mcp.CallToolRequest, a lookupArgs) (*mcp.CallToolResult, any, error) {
+				if err := needsElicitation(req); err != nil {
+					return nil, nil, err
+				}
+				if req.Params.InputResponses == nil {
+					return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"e1": ask}, RequestState: "asked"}, nil, nil
+				}
+				if r, ok := req.Params.InputResponses["e1"].(*mcp.ElicitResult); !ok || r.Action != "accept" {
+					return nil, nil, &jsonrpc.Error{Code: -32000, Message: "the user did not agree"}
+				}
+				return text("looked up " + a.City), nil, nil
+			})
+	}
+
 	// MCPVET_INPUT_REQUIRED adds a tool that, like server-everything 2.3.1's
 	// get-roots-list, answers every call with an MCP 2026-07-28 multi
 	// round-trip result: resultType "input_required" and a roots/list request
@@ -449,4 +496,15 @@ func (c inputRequiredConn) Write(ctx context.Context, msg jsonrpc.Message) error
 		r.Result = json.RawMessage(`{"resultType":"input_required","inputRequests":{"r1":{"method":"roots/list","params":{}}},"requestState":"opaque"}`)
 	}
 	return c.Connection.Write(ctx, msg)
+}
+
+// needsElicitation is the -32021 MissingRequiredClientCapabilityError a tool
+// that asks the user answers to a client that did not declare elicitation.
+func needsElicitation(req *mcp.CallToolRequest) error {
+	if p := req.Session.InitializeParams(); p != nil && p.Capabilities != nil && p.Capabilities.Elicitation != nil {
+		return nil
+	}
+	return &jsonrpc.Error{Code: -32021,
+		Message: "the request's client capabilities do not declare the required capability",
+		Data:    json.RawMessage(`{"requiredCapabilities":{"elicitation":{"form":{}}}}`)}
 }
