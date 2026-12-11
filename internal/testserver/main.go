@@ -145,6 +145,29 @@ func main() {
 		})
 	}
 
+	// A tool that refuses an integer argument written with a fraction, like a
+	// typed go-sdk v1.9.0 handler (go-sdk#1569): {"n":1.0} passes its own
+	// "type": "integer" schema, then fails the decode into a Go int.
+	if os.Getenv("MCPVET_INTEGRAL_FLOAT_REFUSED") != "" {
+		s.AddTool(&mcp.Tool{
+			Name:        "count",
+			Description: "Counts to n. Refuses n written as 1.0.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"n": map[string]any{"type": "integer", "minimum": 1}},
+				"required":   []any{"n"},
+			},
+		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var a struct {
+				N int `json:"n"`
+			}
+			if err := json.Unmarshal(req.Params.Arguments, &a); err != nil || a.N < 1 {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "bad n"}}}, nil
+			}
+			return text("ok"), nil
+		})
+	}
+
 	// A tool that errors on every input, including input its own schema accepts.
 	if os.Getenv("MCPVET_ALWAYS_ERROR") != "" {
 		s.AddTool(&mcp.Tool{

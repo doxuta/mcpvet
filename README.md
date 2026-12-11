@@ -30,7 +30,7 @@ against what the server actually does with them:
 
 ```
 $ mcpvet fuzz -timeout 3s -- ./my-mcp-server
-mcpvet: testserver v1.0.0 — 3 tools, 28 generated cases
+mcpvet: testserver v1.0.0 — 3 tools, 30 generated cases
 
 FINDINGS:
  ! lookup_city              accepted_invalid   server accepted input its own schema forbids
@@ -94,6 +94,7 @@ From each tool's own input schema, per field:
 | --- | --- | --- |
 | valid | mid-range values, format-aware (`date`, `email`, `uri`), first enum member, the `const` value | accepted |
 | boundary | `minimum`/`maximum`, one past each, empty string vs `minLength` | edges accepted, past-edge rejected |
+| integral | each plain `integer` field's valid value written as `3.0` | accepted |
 | hostile | missing required, type confusion, oversized strings, out-of-enum | **rejected** |
 | payloads | SQL/path-traversal/JNDI/template/NUL/emoji/"ignore previous instructions" | treated as data, never a crash |
 
@@ -110,7 +111,8 @@ run through `npx` exactly as in the examples above. The drift and
 for all four. The `fuzz` rows were re-run 2026-11-26 with v0.9.1 against npm's
 `latest` then (filesystem 2.4.0, everything 2.3.1, sequential-thinking 2.2.0,
 all published 2026-11-18); the `server-everything` rows again 2026-11-30 with
-v0.9.2, 2026-12-04 with v0.10.1 and 2026-12-05 with v0.11.0.
+v0.9.2, 2026-12-04 with v0.10.1 and 2026-12-05 with v0.11.0. All `fuzz` rows were
+re-run 2026-12-11 with v0.12.0, the version that adds the `integral` cases.
 
 | What | Server | Result |
 | --- | --- | --- |
@@ -119,10 +121,10 @@ v0.9.2, 2026-12-04 with v0.10.1 and 2026-12-05 with v0.11.0.
 | | `server-everything` 2026.1.26 | 9: every tool dropped `additionalProperties: false`, so each schema now accepts more |
 | `schema_not_object` | `server-filesystem` 2025.8.21 | 13 of 14 tools advertised `{"$schema": "…"}` and nothing else. Before 2026-10-19 mcpvet locked this and `check` printed OK |
 | | all four at `1.0.0` | 0 |
-| `fuzz` | `server-sequential-thinking` 2.2.0 | 1 tool, 46 cases, 0 findings |
-| | `server-everything` 2.3.1 | 22 tools, 131 cases, 0 findings with v0.11.0; 4 tools not fuzzed because they asked the client for sampling or the tasks extension (`-32021`, see 2026-11-26). The 3 elicitation tools were not fuzzed until v0.11.0 (see 2026-12-05), `get-roots-list` (`input_required`) until v0.10.1 (see 2026-11-30) |
-| | `server-everything` 2.4.0 (npm `latest` on 2026-12-04) | 23 tools, 147 cases, 0 findings with v0.11.0; the same 4 not fuzzed |
-| | `server-filesystem` 2.4.0 (root: an empty temp dir) | 16 tools, 243 cases, 20 `rejected_valid` — see Limitations |
+| `fuzz` | `server-sequential-thinking` 2.2.0 | 1 tool, 50 cases, 0 findings (46 before v0.12.0) |
+| | `server-everything` 2.3.1 | 22 tools, 132 cases, 0 findings with v0.12.0 (131 with v0.11.0); 4 tools not fuzzed because they asked the client for sampling or the tasks extension (`-32021`, see 2026-11-26). The 3 elicitation tools were not fuzzed until v0.11.0 (see 2026-12-05), `get-roots-list` (`input_required`) until v0.10.1 (see 2026-11-30) |
+| | `server-everything` 2.4.0 (npm `latest` on 2026-12-04) | 23 tools, 148 cases, 0 findings with v0.12.0 (147 with v0.11.0); the same 4 not fuzzed |
+| | `server-filesystem` 2.4.0 (root: an empty temp dir) | 16 tools, 248 cases, 25 `rejected_valid` (243 and 20 with v0.11.0) — see Limitations and 2026-12-11 |
 
 `server-memory` was locked and checked but not fuzzed: its tools write to the
 server's own memory file. Each of the two 2026-10-19 bugs has a regression
@@ -371,7 +373,7 @@ case as a false `rejected_valid`. mcpvet now reads the result on the wire, and
 a call that ends in an error after an `input_required` answer is listed under
 `not fuzzed` with the methods asked for, like `-32021`.
 
-Since v0.10.1 (2026-12-04) mcpvet is on go-sdk v1.9.0, whose client completes
+Since v0.10.1 (2026-12-04) mcpvet is on go-sdk v1.9.0 (v1.9.1 since v0.12.0), whose client completes
 the round trip. `get-roots-list` is now fuzzed like any other tool, on both
 releases of `server-everything`:
 
@@ -409,6 +411,48 @@ server's `refresh` tool answers `input_required` once and a normal result on
 the retry, which the SDK client completes, and the next tool's `-32602`
 rejection must stay an ordinary rejection. With the reset removed, that tool
 was listed as `strict (input_required: roots/list)` under `not fuzzed`.
+
+### Integers written as `3.0` (2026-12-11)
+
+JSON Schema 2020-12 Validation §6.1.1 says `"integer"` "matches any number
+with a zero fractional part", so `{"n": 3.0}` is valid against
+`{"type": "integer"}`. Core §6.3 adds that integer JSON numbers "SHOULD NOT be
+encoded with a fractional part": advice to whoever writes the JSON, not
+permission for a server to refuse it. A server that publishes `integer` and
+then fails `3.0` breaks its own schema.
+
+go-sdk v1.9.0 did exactly that
+([modelcontextprotocol/go-sdk#1569](https://github.com/modelcontextprotocol/go-sdk/issues/1569),
+filed by someone else, fixed in v1.9.1): `3.0` and `1e2` passed the schema
+check, then the decode into a Go `int` failed and the call returned `isError`.
+mcpvet only ever sent `3`, so it reported such a server clean. Since v0.12.0
+every plain `integer` field (no `enum`, no `const`, where `3` and `3.0` are
+compared by equality and validators differ) gets one `integral:<field>` case:
+the valid case with that field's value written as `3.0` on the wire, expected
+to be accepted.
+
+Dogfooded on the test server first: its `greet` tool decodes `times` into a Go
+`int` through the SDK's typed `AddTool`. With the new case and go-sdk v1.9.0,
+`fuzz` reported `greet  rejected_valid  case: integral:times`; on v1.9.1 it is
+clean, and mcpvet now builds on v1.9.1. `regress_2026_12_11_test.go` keeps a
+`count` tool in the test server that refuses `1.0` the way v1.9.0 did, so the
+case stays proven after the dependency was fixed; it fails on v0.11.0.
+
+| `fuzz` | v0.11.0 | v0.12.0 |
+| --- | --- | --- |
+| `server-everything` 2.3.1 | 131 cases, 0 findings | 132 cases, 0 findings |
+| `server-everything` 2.4.0 | 147 cases, 0 findings | 148 cases, 0 findings |
+| `server-sequential-thinking` 2.2.0 | 46 cases, 0 findings | 50 cases, 0 findings |
+| `server-filesystem` 2.4.0, fresh empty root per run | 243 cases, 20 `rejected_valid` | 248 cases, 25 `rejected_valid` |
+
+None of the reference servers refuses `3.0`. The 5 new `server-filesystem`
+findings (`integral:head` and `integral:tail` on `read_file` and
+`read_text_file`, `integral:depth` on `directory_tree`) are on tools whose
+`valid` case already fails in an empty root (`ENOENT`, see Limitations), so
+they repeat a known cause, not an integer bug. Measuring this, a first pass
+reused one root: `write_file` left a file in it and `read_media_file`'s
+`valid` case then passed, 19 findings instead of 20. Each row above used a
+fresh `mktemp -d`.
 
 ### Tools that ask the user (2026-12-05)
 
@@ -594,7 +638,7 @@ claude plugin eval . --ablation with-without --no-publish
   release ships its own `extensions/skills`.
 
 - **Semantic constraints are invisible to a schema.** The `server-filesystem`
-  findings (10 on 1.0.0, 20 on 2.4.0) are valid-shaped paths that the server
+  findings (10 on 1.0.0, 20 on 2.4.0, 25 since v0.12.0) are valid-shaped paths that the server
   refuses under the allowed root, for example `ENOENT` on a file that does not
   exist, or `copy_file` refusing a directory. Not every one of the 20 was read.
   The schema says "any string", the server is right to refuse, and mcpvet

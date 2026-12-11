@@ -287,6 +287,23 @@ func casesFor(s schema, check func(map[string]any) bool) []Case {
 		}
 	}
 
+	// An integer written with a zero fraction, 3.0 for 3: JSON Schema 2020-12
+	// Validation §6.1.1 counts it as an integer, and go-sdk v1.9.0 typed
+	// handlers refused it (go-sdk#1569). Plain integer fields only: enum and
+	// const equality between 3 and 3.0 is where validators disagree.
+	for name, ps := range props {
+		if ps.typ() != "integer" || len(ps.enum()) > 0 || ps.m["const"] != nil {
+			continue
+		}
+		n, ok := base[name].(int)
+		if !ok {
+			continue
+		}
+		a := cloneArgs(base)
+		a[name] = json.Number(fmt.Sprintf("%d.0", n))
+		cases = append(cases, Case{Name: "integral:" + name, Args: a, Expect: relax(ExpectAccept)})
+	}
+
 	// Missing each required field — must be rejected.
 	for _, req := range required {
 		a := cloneArgs(base)
