@@ -130,6 +130,39 @@ re-run 2026-12-11 with v0.12.0, the version that adds the `integral` cases.
 server's own memory file. Each of the two 2026-10-19 bugs has a regression
 test (`regress_2026_10_19_test.go`) that fails on the old code.
 
+### Recursive schemas get a second opinion (2026-12-15)
+
+Until v0.12.0 every schema with a `$ref` left after inlining was kept away from
+the independent validator, because jsonschema-go v0.4.3 overflowed the stack on
+a reference cycle, and that is fatal in Go. So one recursive field (pydantic
+emits one for any self-referencing model) turned the second opinion off for the
+whole tool, and every keyword the generator does not model (`not`,
+`dependentRequired`, `if`/`then`, `maxProperties`, `propertyNames`, …) became
+a false finding against a correct server. jsonschema-go v0.4.4
+([google/jsonschema-go#94](https://github.com/google/jsonschema-go/pull/94))
+returns a `reference cycle` error instead, so v0.13.0 grades a schema whose
+leftover refs are local pointers that close a cycle. A fan of branching refs is
+still kept out (see Limitations).
+
+The 34 `oracleSchemas` shapes, each given an optional recursive field
+(`tree`, a pydantic `Node` with `next: Node | None`), 369 cases, graded by
+Python's `jsonschema` 4.25.0:
+
+| | asserted | wrong |
+| --- | --- | --- |
+| v0.12.0 | 167 | 18 (12 accepts the schema refuses, 6 rejects it allows) |
+| v0.13.0 | 164 | 0 |
+
+No change on real servers: the same report from both versions on
+`server-everything` 2.4.0 (23 tools, 148 cases, 0 findings) and
+`server-sequential-thinking` 2.2.0 (50 cases, 0 findings), and the same 11
+finding lines, in another order, on `uvx mcp-server-time` (it resolved to
+`mcp-time` 2026.12.5, 65 cases). `regress_2026_12_15_test.go` fails on v0.12.0;
+a mutation pass (budget cut not reported, a cycle error read as a rejection,
+any surviving ref refused as before, the budget gate ignored) turns the new
+tests red, 4 of 4 (the last one hangs `TestHostileRefsNeverReachTheValidator`
+on the fan until the test timeout).
+
 ### Annotations (2026-10-22)
 
 Claude Code 2.1.307 retries an HTTP tool call that was cut off mid-call, but
@@ -669,12 +702,14 @@ claude plugin eval . --ablation with-without --no-publish
   and can only lose real ones: a Go-SDK server validates with the same library,
   so a bug there hides an `accepted_invalid`. The report does not count relaxed
   cases.
-- **A recursive schema gets no second opinion.** jsonschema-go v0.4.3 overflows
-  the stack on a `$ref` cycle and takes 2^n steps on a chain of branching refs,
-  and the schema comes from the server under audit, so it only sees schemas with
-  every `$ref` inlined. Any cycle, remote ref or anchor falls back to the
-  generator's own reading. The known false findings there are fixed (see
-  2026-11-08); a keyword the generator does not model can still cause one.
+- **A fan of refs gets no second opinion.** jsonschema-go still takes 2^n
+  steps on a chain of branching refs (v0.4.4: a 40-level `anyOf` fan did not
+  finish in 30 s), and the schema comes from the server under audit, so a
+  schema whose inlining runs past its budget or depth falls back to the
+  generator's own reading, and so does any remote ref, anchor, `$dynamicRef` or
+  `$recursiveRef`. Recursive models are graded since v0.13.0 (see 2026-12-15).
+  A reference cycle on the same instance (`{"$ref":"#"}`) is not reported; the
+  grader just has no opinion on the cases that reach it.
 - **A recursive field gets less coverage than a flat one.** Its `valid` case
   relaxes to "must not crash" unless a branch such as `null` closes the cycle,
   and so does every accept case of that tool.

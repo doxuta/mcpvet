@@ -146,10 +146,11 @@ func TestExclusiveFieldsKeepAValidCase(t *testing.T) {
 	}
 }
 
-// jsonschema-go v0.4.3 overflows the stack on a $ref cycle (fatal, no recover)
-// and takes 2^n steps on a chain of branching refs. A server under audit can
-// send either, so the gate must never hand them over. A regression here kills
-// or hangs the test binary rather than failing an assertion.
+// jsonschema-go v0.4.3 overflowed the stack on a $ref cycle (fatal, no
+// recover); v0.4.4 returns an error instead, but still takes 2^n steps on a
+// chain of branching refs. A server under audit can send any of these, so none
+// may crash or hang the generator. A regression here kills or hangs the test
+// binary rather than failing an assertion (TestFanGetsNoValidator fails fast).
 func TestHostileRefsNeverReachTheValidator(t *testing.T) {
 	fan := `{"$defs":{`
 	for i := 0; i < 40; i++ {

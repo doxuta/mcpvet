@@ -83,8 +83,13 @@ func jsonTypeOf(v any) string {
 // value mcpvet can prove: one level inlined, with null where the cycle closes.
 func TestRecursiveRefIsNotProvenValid(t *testing.T) {
 	direct := GenerateCases(mustSchema(t, `{"$defs":{"N":{"type":"object","properties":{"next":{"$ref":"#/$defs/N"}}}},"type":"object","properties":{"n":{"$ref":"#/$defs/N"}}}`))
+	// Since jsonschema-go v0.4.4 grades recursive schemas (2026-12-15), the
+	// validator refuses {"n":{"next":"mcpvet"}} and the carrier drops to the
+	// required fields: {} is a valid case mcpvet can assert.
 	if c, _ := caseNamed(direct, "valid"); c.Expect == ExpectAccept {
-		t.Errorf("valid case asserted accept on an unwalked recursive ref: %#v", c.Args)
+		if _, has := c.Args["n"]; has {
+			t.Errorf("valid case asserted accept on an unwalked recursive ref: %#v", c.Args)
+		}
 	}
 	optional := GenerateCases(mustSchema(t, `{"$defs":{"N":{"type":"object","properties":{"next":{"anyOf":[{"$ref":"#/$defs/N"},{"type":"null"}]}}}},"type":"object","properties":{"n":{"anyOf":[{"$ref":"#/$defs/N"},{"type":"null"}]}}}`))
 	c, _ := caseNamed(optional, "valid")

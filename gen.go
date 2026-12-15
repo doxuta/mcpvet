@@ -112,8 +112,12 @@ func GenerateCases(input any) []Case {
 	if !ok {
 		return []Case{probeCase()}
 	}
-	resolved := schema{inlineRefs(root.m)}
-	check := newValidator(resolved.m)
+	inlined, complete := inlineRefsChecked(root.m)
+	resolved := schema{inlined}
+	var check verdict
+	if complete {
+		check = newValidator(resolved.m)
+	}
 	if branches := resolved.branches(); len(branches) > 0 {
 		var out []Case
 		for i, b := range branches {
@@ -132,16 +136,23 @@ func GenerateCases(input any) []Case {
 	return gradeCases(casesFor(mergeAllOf(resolved, 0), check), check)
 }
 
+// verdict is the validator's second opinion on an argument set. known is false
+// when it has none for that input, and the generator's own reading then stands.
+type verdict func(map[string]any) (accept, known bool)
+
 // newValidator compiles a second opinion on what the schema accepts, or returns
 // nil when there can be none, and the generator's own reading then stands.
 //
-// The schema is untrusted, and jsonschema-go v0.4.3 follows a $ref with no
-// guard: a reference cycle overflows the stack, which no recover can catch, and
-// a chain of branching refs runs for 2^n steps. So it only ever sees a tree that
-// inlineRefs left free of references, whose size refBudget bounds. A recursive
-// schema, even a legitimate one, therefore gets no second opinion.
-func newValidator(inlined map[string]any) func(map[string]any) bool {
-	if hasRef(inlined) {
+// The schema is untrusted. Since v0.4.4 jsonschema-go returns an error on a
+// reference cycle that applies to the same instance ({"$ref":"#"}) instead of
+// overflowing the stack, but a chain of branching refs still runs for 2^n
+// steps, and a goroutine stuck in Validate cannot be stopped. So the validator
+// sees a tree that inlineRefs finished within refBudget and maxSchemaDepth, in
+// which every $ref left over closes a cycle through a local pointer: a
+// recursive model, not a fan. Remote and anchor refs, $dynamicRef and
+// $recursiveRef still fall back to the generator's reading.
+func newValidator(inlined map[string]any) verdict {
+	if !onlyCycleRefs(inlined, inlined) {
 		return nil
 	}
 	raw, err := json.Marshal(inlined)
@@ -156,44 +167,65 @@ func newValidator(inlined map[string]any) func(map[string]any) bool {
 	if err != nil {
 		return nil
 	}
-	return func(args map[string]any) bool {
+	return func(args map[string]any) (bool, bool) {
 		raw, err := json.Marshal(args)
 		if err != nil {
-			return false
+			return false, false
 		}
 		var inst any // the wire form: every number a float64, as a server sees it
 		if err := json.Unmarshal(raw, &inst); err != nil {
-			return false
+			return false, false
 		}
-		return rs.Validate(inst) == nil
+		err = rs.Validate(inst)
+		// ponytail: v0.4.4 has no sentinel for a cycle, only this message. A
+		// rejection that happens to contain it reads as "no opinion", which only
+		// keeps the generator's reading.
+		if err != nil && strings.Contains(err.Error(), "reference cycle") {
+			return false, false
+		}
+		return err == nil, true
 	}
 }
 
-// hasRef reports whether a reference survived inlining: a cycle, a remote or
-// anchor ref, or one past the budget.
-func hasRef(node any) bool {
+// onlyCycleRefs reports whether every reference left in node is a local JSON
+// pointer that resolves in root: inlining leaves those only where they close
+// a cycle. Remote, anchor and dynamic refs are not followed.
+func onlyCycleRefs(node any, root map[string]any) bool {
 	switch n := node.(type) {
 	case map[string]any:
 		for k, v := range n {
-			if k == "$ref" || k == "$dynamicRef" || k == "$recursiveRef" || hasRef(v) {
-				return true
+			switch k {
+			case "$dynamicRef", "$recursiveRef":
+				return false
+			case "$ref":
+				ref, ok := v.(string)
+				if !ok || !strings.HasPrefix(ref, "#/") {
+					return false
+				}
+				if _, ok := resolvePointer(root, ref); !ok {
+					return false
+				}
+				continue
+			}
+			if !onlyCycleRefs(v, root) {
+				return false
 			}
 		}
 	case []any:
 		for _, v := range n {
-			if hasRef(v) {
-				return true
+			if !onlyCycleRefs(v, root) {
+				return false
 			}
 		}
 	}
-	return false
+	return true
 }
 
 // gradeCases relaxes every expectation the validator disagrees with. It only
 // ever downgrades: a finding needs both readings of the schema to agree, so a
 // keyword the generator does not model (not, if/then, dependentRequired,
 // minProperties, ...) costs an assertion rather than a false finding.
-func gradeCases(cases []Case, check func(map[string]any) bool) []Case {
+func gradeCases(cases []Case, check verdict) []Case {
 	if check == nil {
 		return cases
 	}
@@ -201,14 +233,14 @@ func gradeCases(cases []Case, check func(map[string]any) bool) []Case {
 		if c.Expect == ExpectEither {
 			continue
 		}
-		if check(c.Args) != (c.Expect == ExpectAccept) {
+		if accept, known := check(c.Args); known && accept != (c.Expect == ExpectAccept) {
 			cases[i].Expect = ExpectEither
 		}
 	}
 	return cases
 }
 
-func casesFor(s schema, check func(map[string]any) bool) []Case {
+func casesFor(s schema, check verdict) []Case {
 	if s.typ() != "object" {
 		return []Case{probeCase()}
 	}
@@ -251,12 +283,12 @@ func casesFor(s schema, check func(map[string]any) bool) []Case {
 	}
 	// Filling in every optional field can break the schema itself, as with
 	// oneOf:[{required:[path]},{required:[url]}]. Required fields alone may not.
-	if check != nil && !check(base) {
+	if check != nil && rejected(check, base) {
 		minimal := map[string]any{}
 		for _, name := range required {
 			minimal[name] = base[name]
 		}
-		if check(minimal) {
+		if accept, known := check(minimal); known && accept {
 			base = minimal
 			for name := range unproven {
 				if _, kept := base[name]; !kept {
@@ -440,6 +472,12 @@ func arrayEdge(s schema, label string, n int) edge {
 		e.expect = ExpectAccept
 	}
 	return e
+}
+
+// rejected reports whether check knows the schema refuses args.
+func rejected(check verdict, args map[string]any) bool {
+	accept, known := check(args)
+	return known && !accept
 }
 
 func numberOfType(r numRange, v float64) any {
@@ -853,22 +891,32 @@ const refBudget = 100000
 // of the generator sees a plain schema tree. Remote refs and reference cycles
 // are left in place rather than followed — the schema is untrusted input.
 func inlineRefs(root map[string]any) map[string]any {
+	out, _ := inlineRefsChecked(root)
+	return out
+}
+
+// inlineRefsChecked is inlineRefs that also reports whether the pass finished:
+// false when refBudget or maxSchemaDepth cut it short and refs were left
+// unexpanded, as a fan of branching refs does.
+func inlineRefsChecked(root map[string]any) (map[string]any, bool) {
 	r := &refInliner{root: root, visiting: map[string]bool{}, budget: refBudget}
 	out, _ := r.walk(root, 0).(map[string]any)
 	if out == nil {
-		return root
+		return root, false
 	}
-	return out
+	return out, !r.cut
 }
 
 type refInliner struct {
 	root     map[string]any
 	visiting map[string]bool
 	budget   int
+	cut      bool // the budget or the depth limit stopped a walk
 }
 
 func (r *refInliner) walk(node any, depth int) any {
 	if depth > maxSchemaDepth || r.budget <= 0 {
+		r.cut = true
 		return node
 	}
 	r.budget--
