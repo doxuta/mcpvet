@@ -174,7 +174,16 @@ func printReport(w io.Writer, r *mcpvet.Report, mode string) {
 		fmt.Fprintf(w, "\nnot fuzzed (the server did not start again after the crash: %s): %s\n", r.RestartError, safeList(r.NotRun))
 	}
 	if !r.Failed() {
-		fmt.Fprintln(w, "\nOK — tool surface matches the lockfile"+fuzzSuffix(mode))
+		ok := "OK — tool surface matches the lockfile"
+		if n := len(r.Drifts); n > 0 {
+			// Every drift listed above is non-breaking, so the surface does
+			// not match; say what passed instead.
+			ok = fmt.Sprintf("OK — no breaking drift (%d non-breaking change above)", n)
+			if n > 1 {
+				ok = fmt.Sprintf("OK — no breaking drift (%d non-breaking changes above)", n)
+			}
+		}
+		fmt.Fprintln(w, "\n"+ok+fuzzSuffix(mode))
 	}
 }
 

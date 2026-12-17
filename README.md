@@ -163,6 +163,26 @@ any surviving ref refused as before, the budget gate ignored) turns the new
 tests red, 4 of 4 (the last one hangs `TestHostileRefsNeverReachTheValidator`
 on the fan until the test timeout).
 
+### The exit code is tested (2026-12-17)
+
+`check`'s exit code is what fails a CI build, and until v0.13.1 no test read
+it. Deleting either half of the gate, the drift loop in `Report.Failed` or the
+`os.Exit(1)` in `main`, left the whole suite green on v0.13.0: the package
+tests call `Vet` and `Diff` directly, and the binary tests only exit through an
+error. `TestCheckExitCodeFollowsDrift` now runs the built binary against the
+test server, locked first:
+
+| server change | v0.13.0 | v0.13.1 |
+|---|---|---|
+| none | `OK — tool surface matches the lockfile`, exit 0 | same |
+| a tool added (non-breaking) | listed under `DRIFT vs lockfile`, then `OK — tool surface matches the lockfile`, exit 0 | listed, then `OK — no breaking drift (1 non-breaking change above)`, exit 0 |
+| `greet`'s description rewritten | `! greet description_changed`, exit 1 | same, and now pinned in text and `-json` |
+
+A mutation pass, each mutant run against the new test: the drift loop removed
+from `Failed`, `os.Exit(1)` removed, every drift treated as breaking, and the
+old OK line restored all fail it (4 of 4). The first two passed the v0.13.0
+suite.
+
 ### Annotations (2026-10-22)
 
 Claude Code 2.1.307 retries an HTTP tool call that was cut off mid-call, but
