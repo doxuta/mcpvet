@@ -181,6 +181,16 @@ server has since removed or renamed is now an error. `lock` and `check` call no
 tool and still accept any `-skip`. The match is by exact name only: a tool
 added later is fuzzed unless you add it to the list.
 
+The same release stops `fuzz` from vouching for a lockfile that is not there.
+With no file at the `-lock` path it used to print `OK — tool surface matches
+the lockfile and every generated case behaved`; now it prints `OK — every
+generated case behaved` and warns on stderr that drift was not checked. The exit
+code is unchanged, since `fuzz` without a lockfile is allowed.
+
+`cmd/mcpvet/skip_test.go` fails on v0.13.1. A mutation pass (the check removed,
+the check moved after the fuzzing, the check applied to `lock`, the space not
+trimmed, the old OK line back, the warning dropped) turns it red, 6 of 6.
+
 ### The exit code is tested (2026-12-17)
 
 `check`'s exit code is what fails a CI build, and until v0.13.1 no test read

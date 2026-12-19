@@ -67,3 +67,45 @@ func TestSkipNeverCallsWhatItCannotMatch(t *testing.T) {
 		})
 	}
 }
+
+// fuzz runs without a lockfile, but until 2026-12-19 it then said "OK — tool
+// surface matches the lockfile", so a wrong -lock path read as a passed drift
+// check. With -json only stderr can carry the warning.
+func TestFuzzWithoutLockfileDoesNotClaimAMatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds helper binaries")
+	}
+	dir := t.TempDir()
+	server := filepath.Join(dir, "testserver")
+	vet := filepath.Join(dir, "mcpvet")
+	build(t, server, "../../internal/testserver")
+	build(t, vet, ".")
+	lockPath := filepath.Join(dir, "mcp.lock.json")
+
+	const claim = "matches the lockfile"
+	run := func(args ...string) (stdout, stderr string) {
+		t.Helper()
+		cmd := exec.Command(vet, append(args, "-lock", lockPath, "-skip", "lookup_city,slow", "--", server)...)
+		var errBuf strings.Builder
+		cmd.Stderr = &errBuf
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("mcpvet %v: %v\n%s%s", args, err, out, errBuf.String())
+		}
+		return string(out), errBuf.String()
+	}
+
+	warning := "mcpvet: warning: no lockfile at " + lockPath + ", so drift was not checked\n"
+	out, stderr := run("fuzz")
+	if strings.Contains(out, claim) || !strings.Contains(out, "OK — every generated case behaved") || stderr != warning {
+		t.Errorf("no lockfile:\nstdout: %s\nstderr: %s", out, stderr)
+	}
+	if _, stderr := run("fuzz", "-json"); stderr != warning {
+		t.Errorf("no lockfile, -json: stderr %q, want %q", stderr, warning)
+	}
+	run("lock")
+	out, stderr = run("fuzz")
+	if !strings.Contains(out, "OK — tool surface "+claim+" and every generated case behaved") || stderr != "" {
+		t.Errorf("with a lockfile:\nstdout: %s\nstderr: %s", out, stderr)
+	}
+}

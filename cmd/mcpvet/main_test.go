@@ -37,7 +37,7 @@ func TestPrintReportEscapesServerText(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	printReport(&buf, r, "fuzz")
+	printReport(&buf, r, "fuzz", true)
 	out := buf.String()
 
 	for _, line := range strings.Split(out, "\n") {

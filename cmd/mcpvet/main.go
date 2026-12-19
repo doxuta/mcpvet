@@ -72,18 +72,22 @@ func main() {
 		return
 	}
 
-	if old, err := mcpvet.ReadLock(*lockPath); err == nil {
+	old, err := mcpvet.ReadLock(*lockPath)
+	locked := err == nil
+	if locked {
 		report.Drifts = mcpvet.Diff(old, report.Lock)
 	} else if !os.IsNotExist(err) {
 		die(err)
 	} else if mode == "check" {
 		die(fmt.Errorf("no lockfile at %s — run `mcpvet lock` first", *lockPath))
+	} else {
+		fmt.Fprintf(os.Stderr, "mcpvet: warning: no lockfile at %s, so drift was not checked\n", *lockPath)
 	}
 
 	if *jsonOut {
 		json.NewEncoder(os.Stdout).Encode(report)
 	} else {
-		printReport(os.Stdout, report, mode)
+		printReport(os.Stdout, report, mode, locked)
 	}
 	if report.Failed() {
 		os.Exit(1)
@@ -133,8 +137,8 @@ func skillCount(r *mcpvet.Report) string {
 // printReport writes the human-facing report. Every name here is a name the
 // audited server chose, so it goes through mcpvet.SafeText; the Detail fields
 // are mcpvet's own text with the server's values already escaped inside them,
-// and keep their layout.
-func printReport(w io.Writer, r *mcpvet.Report, mode string) {
+// and keep their layout. locked says whether there was a lockfile to compare.
+func printReport(w io.Writer, r *mcpvet.Report, mode string, locked bool) {
 	fmt.Fprintf(w, "mcpvet: %s %s — %d tools%s", mcpvet.SafeText(r.Server.Name), mcpvet.SafeText(r.Server.Version), r.ToolCount, skillCount(r))
 	if mode == "fuzz" {
 		fmt.Fprintf(w, ", %d generated cases", r.CaseCount)
@@ -183,15 +187,14 @@ func printReport(w io.Writer, r *mcpvet.Report, mode string) {
 				ok = fmt.Sprintf("OK — no breaking drift (%d non-breaking changes above)", n)
 			}
 		}
-		fmt.Fprintln(w, "\n"+ok+fuzzSuffix(mode))
+		if mode == "fuzz" {
+			ok += " and every generated case behaved"
+		}
+		if !locked { // only fuzz gets here without one
+			ok = "OK — every generated case behaved"
+		}
+		fmt.Fprintln(w, "\n"+ok)
 	}
-}
-
-func fuzzSuffix(mode string) string {
-	if mode == "fuzz" {
-		return " and every generated case behaved"
-	}
-	return ""
 }
 
 // splitComma drops empty names and the spaces around a name: "a, b" is a and b.
