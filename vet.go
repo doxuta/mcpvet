@@ -85,7 +85,8 @@ type Options struct {
 	// Fuzz enables generated-input testing. Without it, mcpvet only snapshots
 	// and diffs the tool surface (safe against servers with side effects).
 	Fuzz bool
-	// SkipTools are tool names never to call (destructive tools).
+	// SkipTools are tool names never to call (destructive tools). With Fuzz, a
+	// name the server does not list is an error and no tool is called.
 	SkipTools []string
 }
 
@@ -229,6 +230,13 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 	}
 	if !opts.Fuzz {
 		return report, nil
+	}
+	// A skip name that matches nothing is a typo or a renamed tool. Fuzzing on
+	// would call the tool the user meant to spare, so stop before any call.
+	for _, name := range opts.SkipTools {
+		if !slices.ContainsFunc(surfaces, func(s ToolSurface) bool { return s.Name == name }) {
+			return nil, fmt.Errorf("skip: the server lists no tool named %q, so no tool was called; fix or drop that name", name)
+		}
 	}
 
 	// A crash kills the session, and a dead session fails every later call:

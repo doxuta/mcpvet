@@ -163,6 +163,24 @@ any surviving ref refused as before, the budget gate ignored) turns the new
 tests red, 4 of 4 (the last one hangs `TestHostileRefsNeverReachTheValidator`
 on the fan until the test timeout).
 
+### A misspelled `-skip` stops the run (2026-12-19)
+
+`-skip` names the tools `fuzz` must never call. Up to v0.13.1 a name that
+matched no tool was ignored without a word, so `fuzz` called the tool the
+typo was meant to spare. The test server has three tools, `greet`,
+`lookup_city` and `slow`, and logs every `tools/call` it receives:
+
+| `fuzz -skip` | v0.13.1 | v0.14.0 |
+|---|---|---|
+| `lookup_city,slow` | `slow` not called | same |
+| `"lookup_city, slow"` (a space) | `slow` called 4 times | not called |
+| `lookup_city,slwo` (a typo) | `slow` called 4 times | `the server lists no tool named "slwo"`, exit 1, no tool called |
+
+This can turn a green CI job red: a `-skip` name left over from a tool the
+server has since removed or renamed is now an error. `lock` and `check` call no
+tool and still accept any `-skip`. The match is by exact name only: a tool
+added later is fuzzed unless you add it to the list.
+
 ### The exit code is tested (2026-12-17)
 
 `check`'s exit code is what fails a CI build, and until v0.13.1 no test read
@@ -793,7 +811,8 @@ claude plugin eval . --ablation with-without --no-publish
   connection drops mid-call. Any flip is
   breaking; spelling out a default is not a change.
 - **Read-only by default.** `lock` and `check` never call a tool. Fuzzing is
-  opt-in and `-skip` excludes destructive tools.
+  opt-in and `-skip` excludes destructive tools; since v0.14.0 a `-skip`
+  name the server does not list is an error, and no tool is called.
 
 ## Tiếng Việt
 

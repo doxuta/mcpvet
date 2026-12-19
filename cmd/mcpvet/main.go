@@ -99,7 +99,7 @@ func newFlags(mode string, h flag.ErrorHandling) (fs *flag.FlagSet, lockPath *st
 	timeout = fs.Duration("timeout", 10*time.Second, "per-call timeout")
 	startTimeout = fs.Duration("start-timeout", 60*time.Second, "time for the server to start and answer initialize")
 	jsonOut = fs.Bool("json", false, "machine-readable output")
-	skip = fs.String("skip", "", "comma-separated tool names never to call")
+	skip = fs.String("skip", "", "comma-separated tool names fuzz never calls; a name the server does not list is an error")
 	return
 }
 
@@ -194,21 +194,13 @@ func fuzzSuffix(mode string) string {
 	return ""
 }
 
+// splitComma drops empty names and the spaces around a name: "a, b" is a and b.
 func splitComma(s string) []string {
 	var out []string
-	cur := ""
-	for _, r := range s {
-		if r == ',' {
-			if cur != "" {
-				out = append(out, cur)
-			}
-			cur = ""
-			continue
+	for _, name := range strings.Split(s, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
 		}
-		cur += string(r)
-	}
-	if cur != "" {
-		out = append(out, cur)
 	}
 	return out
 }

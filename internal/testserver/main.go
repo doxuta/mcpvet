@@ -77,6 +77,23 @@ func main() {
 	if os.Getenv("MCPVET_SKILLS") != "" {
 		addSkills(s, os.Getenv("MCPVET_SKILL_DRIFT") != "")
 	}
+	// MCPVET_CALL_LOG names a file that gets one line per tools/call, so a test
+	// can prove that a tool was never called, not only that nothing was reported.
+	if p := os.Getenv("MCPVET_CALL_LOG"); p != "" {
+		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if r, ok := req.(*mcp.CallToolRequest); ok {
+					f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+					if err != nil {
+						log.Fatal(err)
+					}
+					fmt.Fprintln(f, r.Params.Name)
+					f.Close()
+				}
+				return next(ctx, method, req)
+			}
+		})
+	}
 
 	desc := "Greet a person by name."
 	if os.Getenv("MCPVET_DEMO_DRIFT") != "" {

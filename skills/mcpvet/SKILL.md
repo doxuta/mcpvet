@@ -69,6 +69,9 @@ destructive tools. Flags go before `--`; anything after it is passed to the serv
 mcpvet fuzz -lock .mcpvet/filesystem.lock.json -timeout 3s -skip write_file,edit_file,move_file,create_directory -- npx -y @modelcontextprotocol/server-filesystem@1.0.0 "$(mktemp -d)"
 ```
 
+`the server lists no tool named "…"` means a `-skip` name is misspelled or the tool
+was renamed; nothing was called. Fix the name, do not drop it to get past the error.
+
 Findings: `accepted_invalid` (accepted input its own schema forbids), `hang` (no answer
 within `-timeout`), `crash`, and `rejected_valid`. A `rejected_valid` is often a
 semantic refusal the schema cannot express, such as a path that does not exist; read
