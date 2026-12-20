@@ -63,6 +63,14 @@ func main() {
 	}
 
 	if mode == "lock" {
+		// Without the skill listing the lock would pin no skills, and writing
+		// it over an older one would drop the pins that are there. Every other
+		// finding leaves the lock complete and stays a warning below.
+		for _, f := range report.Findings {
+			if f.Kind == "skills_unlisted" {
+				die(fmt.Errorf("lock: %s; the lockfile would pin no skills, so nothing was written", f.Detail))
+			}
+		}
 		die(mcpvet.WriteLock(*lockPath, report.Lock))
 		fmt.Printf("mcpvet: locked %d tools%s from %s %s → %s\n",
 			report.ToolCount, skillCount(report), mcpvet.SafeText(report.Server.Name), mcpvet.SafeText(report.Server.Version), *lockPath)

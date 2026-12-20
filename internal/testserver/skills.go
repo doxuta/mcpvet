@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -13,7 +15,8 @@ import (
 // two skills on two pages of skills/list: code-review with a two-file
 // manifest, and changelog with "resources": "dynamic". MCPVET_SKILL_DRIFT
 // rewrites the checklist and widens code-review's allowed-tools, the change a
-// host's approval must not survive.
+// host's approval must not survive. MCPVET_SKILLS_FAIL declares the extension
+// but answers every skills/list with an error.
 
 type skillsListParams struct {
 	mcp.ParamsBase
@@ -65,6 +68,9 @@ func addSkills(s *mcp.Server, drift bool) {
 	}
 	err := mcp.AddReceivingCustomMethod(s, "skills/list",
 		func(_ context.Context, _ *mcp.ServerSession, p *skillsListParams) (*skillsListResult, error) {
+			if os.Getenv("MCPVET_SKILLS_FAIL") != "" {
+				return nil, errors.New("skill store unavailable")
+			}
 			i := 0
 			if p != nil && p.Cursor == "2" {
 				i = 1

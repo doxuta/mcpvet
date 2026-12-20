@@ -163,6 +163,27 @@ any surviving ref refused as before, the budget gate ignored) turns the new
 tests red, 4 of 4 (the last one hangs `TestHostileRefsNeverReachTheValidator`
 on the fan until the test timeout).
 
+### A failed skill listing no longer erases the pins (2026-12-20)
+
+When a server declares skills but its `skills/list` fails, `lock` used to write
+a lockfile with no skills in it, warn on stderr and exit 0. Run over an existing
+lockfile, that dropped the skill pins, and the next `check` saw every skill as
+new, which is not breaking. The test server pins two skills, fails one listing
+during a re-lock, then serves a rewritten checklist and `allowed-tools: Bash`:
+
+| step | v0.14.0 | v0.15.0 |
+|---|---|---|
+| `lock` while `skills/list` fails | exit 0, skill pins 2 → 0 | exit 1, lockfile untouched |
+| `check` against the rewritten skill | `skill_added`, exit 0 | `skill_files_changed`, exit 1 |
+
+This can turn a green job red: a server whose `skills/list` always fails can no
+longer be locked. `check` already failed on such a server. Other findings leave
+the lock complete, so `lock` still only warns about them.
+
+`cmd/mcpvet/lock_skills_test.go` fails on v0.14.0. A mutation pass (the refusal
+removed, moved after the write, applied to any finding, applied only to a first
+lock, applied only to a re-lock) turns it red, 5 of 5.
+
 ### A misspelled `-skip` stops the run (2026-12-19)
 
 `-skip` names the tools `fuzz` must never call. Up to v0.13.1 a name that
@@ -717,6 +738,10 @@ claude plugin eval . --ablation with-without --no-publish
   servers that declare the extension, and `resources/directory/read` is not
   used. The extension is beta; the wire types are hand-written until a go-sdk
   release ships its own `extensions/skills`.
+- **Skills that appear after locking pass `check`.** A new skill, like a new
+  tool, is listed as drift but is not breaking. So a server that declares no
+  skills when you lock it and starts shipping some later keeps `check` green.
+  Read the `skill_added` lines and re-lock to pin them.
 
 - **Semantic constraints are invisible to a schema.** The `server-filesystem`
   findings (10 on 1.0.0, 20 on 2.4.0, 25 since v0.12.0) are valid-shaped paths that the server
