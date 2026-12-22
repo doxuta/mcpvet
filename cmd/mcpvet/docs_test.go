@@ -45,8 +45,27 @@ func TestDocumentedCommandsParse(t *testing.T) {
 					t.Errorf("%s: %q: %s comes after -- and is passed to the server, not to mcpvet", path, c, a)
 				}
 			}
+			// An unpinned `npx -y pkg` runs whatever copy npx cached first
+			// (server-everything 1.0.0 against a latest of 2.5.0, 2026-12-21),
+			// so a lock and a check may see two versions.
+			if pkg := npxPackage(fs.Args()); pkg != "" && !strings.Contains(strings.TrimPrefix(pkg, "@"), "@") {
+				t.Errorf("%s: %q: %s has no version; npx runs the copy it cached first", path, c, pkg)
+			}
 		}
 	}
+}
+
+// npxPackage returns the package an `npx` server command runs, or "".
+func npxPackage(args []string) string {
+	if len(args) == 0 || args[0] != "npx" {
+		return ""
+	}
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
 }
 
 // documentedCommands returns the mcpvet invocations in a markdown file's

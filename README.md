@@ -13,12 +13,12 @@ description tomorrow — the MCP "rug pull" — reprograms your agent, and no te
 you own will notice.
 
 ```
-$ mcpvet lock -- npx -y some-mcp-server
+$ mcpvet lock -- npx -y some-mcp-server@1.0.0
 mcpvet: locked 3 tools from some-mcp-server v1.0.0 → mcp.lock.json
 
-# next day, the server updates itself:
-$ mcpvet check -- npx -y some-mcp-server
-mcpvet: some-mcp-server v1.0.0 — 3 tools
+# next release, after you bump the pin:
+$ mcpvet check -- npx -y some-mcp-server@1.1.0
+mcpvet: some-mcp-server v1.1.0 — 3 tools
 
 DRIFT vs lockfile:
  ! greet    description_changed  description rewritten (23 → 105 chars) — review for injected instructions
@@ -70,9 +70,17 @@ npx skills add doxuta/mcpvet
 ## Use in CI
 
 ```yaml
-- run: mcpvet check -- npx -y @your/mcp-server   # gate on drift
+- run: mcpvet check -- npx -y @your/mcp-server@1.2.3   # gate on drift
 - run: mcpvet fuzz -skip delete_everything -- ./your-server   # flags go before --
 ```
+
+Pin the version after `npx -y`. Without one, npx runs the copy it cached
+first, not the latest: on 2026-12-21 `npx -y @modelcontextprotocol/server-everything`
+started 1.0.0 on a machine where npm `latest` was 2.5.0, and in an empty npm
+cache `server-sequential-thinking` stayed on 1.0.0 after one install although
+2.2.2 was out. A lockfile written on a laptop and checked on a fresh CI runner
+then compare two different versions. Every `npx` command in this README and the
+skill is pinned, and `cmd/mcpvet/docs_test.go` fails on one that is not.
 
 `check` exits non-zero on **breaking** drift (tool removed, schema shape
 changed, new required field, description rewritten, a tool that now must be
@@ -162,6 +170,31 @@ a mutation pass (budget cut not reported, a cycle error read as a rejection,
 any surviving ref refused as before, the budget gate ignored) turns the new
 tests red, 4 of 4 (the last one hangs `TestHostileRefsNeverReachTheValidator`
 on the fan until the test timeout).
+
+### URL elicitation is not a rejection (2026-12-22)
+
+MCP 2025-11-25 lets a tool answer `-32042` (`URLElicitationRequiredError`): the
+user must finish something in a browser, a sign-in say, before the call can
+run. Up to v0.15.0 `fuzz` filed that answer as `rejected_valid` and exited 1.
+Nobody is there to open the URL, so like a declined elicitation (2026-12-05) it
+says nothing about the input: the case passes, the tool's other cases still
+run, and a tool whose every schema-valid case got `-32042` is listed under
+`not fuzzed` as `tool (url_elicitation)`, so the run does not call it checked.
+`-32042` data a client cannot act on (no elicitation, no URL, no
+`elicitationId`, a mode other than `url`) stays a `rejected_valid`, with the
+reason.
+
+| `fuzz -skip trigger-long-running-operation` | v0.15.0 | v0.16.0 |
+|---|---|---|
+| `server-everything@1.0.0` (16 tools, 92 cases) | 1 `rejected_valid` on `trigger-url-elicitation`, exit 1 | 0 findings, `trigger-url-elicitation (url_elicitation)` under `not fuzzed`, exit 0 |
+| `server-everything@2.5.0` (23 tools, 145 cases) | 0 findings, 4 not fuzzed | the same |
+
+2.5.0 is unchanged because on MCP 2026-07-28 its elicitation tools ask through
+an `input_required` result, which mcpvet already declines. The test server's
+`authorize` (well-formed `-32042`) and `authorize_bad` (no data) cover both
+protocols in `regress_2026_12_22_test.go`, which fails on v0.15.0. A mutation
+pass (a well-formed `-32042` treated as a pass, the `not fuzzed` line removed,
+malformed data accepted, the malformed reason dropped) turns it red, 4 of 4.
 
 ### A failed skill listing no longer erases the pins (2026-12-20)
 
@@ -758,6 +791,9 @@ claude plugin eval . --ablation with-without --no-publish
   answered with a decline. A tool that keeps asking past the SDK's 10
   retries, or asks for sampling, is still listed under `not fuzzed` and none
   of its bugs are seen.
+- **A tool behind a URL elicitation is not fuzzed past it.** A `-32042`
+  answer is never completed, so what the tool does after the user signs in is
+  not seen (2026-12-22).
 - **Tools that need a client capability are not fuzzed.** mcpvet declares
   roots and elicitation, nothing else. A tool that answers `-32021` (for
   sampling or the tasks extension, say) is listed under `not fuzzed` with the
