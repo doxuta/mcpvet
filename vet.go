@@ -47,7 +47,9 @@ type Report struct {
 	// (elicitation, sampling, ...) mcpvet's client does not declare, so fuzz
 	// stops calling them. Each entry is "tool (capability, ...)". Tools that
 	// answered a 2026-07-28 input_required result the SDK client could not
-	// complete are listed the same way, as "tool (input_required: method)".
+	// complete are listed the same way, as "tool (input_required: method)",
+	// and tools whose every schema-valid case was answered with a -32042
+	// URLElicitationRequiredError as "tool (url_elicitation)".
 	NeedsClient []string `json:"needs_client,omitempty"`
 	// NotRun are tools fuzz never called because the server crashed and
 	// did not start again (RestartError says why).
@@ -271,6 +273,12 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 			continue
 		}
 		cases := GenerateCases(s.InputSchema)
+		// accepts counts the schema-valid cases that ran, urlAsked those of
+		// them answered with -32042: if they are equal, no valid input ever
+		// reached the handler and the tool is listed as not fuzzed.
+		// found: the tool already got a finding or a not-fuzzed line.
+		accepts, urlAsked := 0, 0
+		found := false
 		for i, c := range cases {
 			// A cancelled run (SIGINT/SIGTERM in the CLI) stops here rather
 			// than reporting every remaining case as a hang.
@@ -278,10 +286,20 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 				return nil, err
 			}
 			report.CaseCount++
+			if c.Expect == ExpectAccept {
+				accepts++
+			}
 			f := runCase(ctx, session, tap, s.Name, c, opts.Timeout)
 			if f == nil {
 				continue
 			}
+			if f.Kind == urlElicitation {
+				if c.Expect == ExpectAccept {
+					urlAsked++
+				}
+				continue
+			}
+			found = true
 			if f.Kind == needsClient {
 				report.NeedsClient = append(report.NeedsClient, s.Name+" ("+f.Detail+")")
 				break
@@ -295,6 +313,9 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 				break
 			}
 			report.Findings = append(report.Findings, *f)
+		}
+		if !found && urlAsked > 0 && urlAsked == accepts {
+			report.NeedsClient = append(report.NeedsClient, s.Name+" ("+urlElicitation+")")
 		}
 	}
 	return report, nil
@@ -319,6 +340,17 @@ func runCase(ctx context.Context, session *mcp.ClientSession, tap *taskTap, tool
 		if caps, ok := missingClientCapability(err); ok {
 			return &Finding{tool, c.Name, needsClient, caps, false}
 		}
+		// -32042 (MCP 2025-11-25) asks the user to finish something in a
+		// browser before the call can run. Nobody is there to, so like a
+		// declined elicitation it says nothing about the input. Data no
+		// client can act on is the server's fault and stays a finding.
+		malformed := ""
+		if _, ok, perr := mcp.ParseURLElicitationRequiredError(err); ok {
+			if perr == nil {
+				return &Finding{tool, c.Name, urlElicitation, "", false}
+			}
+			malformed = " (malformed URL elicitation data: " + SafeText(perr.Error()) + ")"
+		}
 		if declined && !sessionDied(ctx, session, err) {
 			return nil
 		}
@@ -337,7 +369,7 @@ func runCase(ctx context.Context, session *mcp.ClientSession, tap *taskTap, tool
 		}
 		if c.Expect == ExpectAccept {
 			return &Finding{tool, c.Name, "rejected_valid",
-				fmt.Sprintf("schema-valid input rejected at protocol level: %s", SafeText(err.Error())), false}
+				fmt.Sprintf("schema-valid input rejected at protocol level: %s%s", SafeText(err.Error()), malformed), false}
 		}
 		return nil // rejected, as the schema requires (or allows)
 	}
@@ -381,6 +413,10 @@ func sessionDied(ctx context.Context, session *mcp.ClientSession, callErr error)
 // needsClient marks a case the server refused with -32021; it never reaches
 // Report.Findings.
 const needsClient = "needs_client"
+
+// urlElicitation marks a case the server answered with a well-formed -32042
+// URLElicitationRequiredError; it never reaches Report.Findings either.
+const urlElicitation = "url_elicitation"
 
 // missingClientCapability reports whether err is MCP's -32021
 // MissingRequiredClientCapabilityError (schema 2026-07-28), and names the

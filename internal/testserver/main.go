@@ -444,6 +444,23 @@ func main() {
 			})
 	}
 
+	// MCPVET_URL_ELICIT adds two tools that, like server-everything 1.0.0's
+	// trigger-url-elicitation, answer every valid call with MCP 2025-11-25's
+	// -32042 URLElicitationRequiredError (the user must finish something in a
+	// browser first). authorize sends well-formed data; authorize_bad sends
+	// none, which a client cannot act on.
+	if os.Getenv("MCPVET_URL_ELICIT") != "" {
+		mcp.AddTool(s, &mcp.Tool{Name: "authorize", Description: "Looks a city up after the user signs in."},
+			func(ctx context.Context, req *mcp.CallToolRequest, a lookupArgs) (*mcp.CallToolResult, any, error) {
+				return nil, nil, mcp.URLElicitationRequiredError([]*mcp.ElicitParams{{
+					Mode: "url", Message: "Sign in first.", URL: "https://example.com/auth", ElicitationID: "e1"}})
+			})
+		mcp.AddTool(s, &mcp.Tool{Name: "authorize_bad", Description: "Looks a city up after the user signs in."},
+			func(ctx context.Context, req *mcp.CallToolRequest, a lookupArgs) (*mcp.CallToolResult, any, error) {
+				return nil, nil, &jsonrpc.Error{Code: mcp.CodeURLElicitationRequired, Message: "URL elicitation required"}
+			})
+	}
+
 	// MCPVET_INPUT_REQUIRED adds a tool that, like server-everything 2.3.1's
 	// get-roots-list, answers every call with an MCP 2026-07-28 multi
 	// round-trip result: resultType "input_required" and a roots/list request
