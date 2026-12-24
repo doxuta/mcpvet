@@ -171,6 +171,31 @@ any surviving ref refused as before, the budget gate ignored) turns the new
 tests red, 4 of 4 (the last one hangs `TestHostileRefsNeverReachTheValidator`
 on the fan until the test timeout).
 
+### Tools that share a name (2026-12-24)
+
+MCP says tool names SHOULD be unique within a server, so a server may still
+list two tools under one name. Up to v0.16.0 `check` keyed the lockfile on the
+name alone and compared each live twin with whichever stored twin came last:
+on an unchanged server it failed with a `description_changed` that never
+happened, and a twin that disappeared was reported as a rewrite instead of as
+`removed`. The lockfile itself also changed when the server only reordered its
+list. Now identical twins are matched first and only the leftovers are
+compared, added or removed; the lock orders twins by their surface.
+
+| two tools named `search`, one `fetch` | v0.16.0 | v0.16.1 |
+|---|---|---|
+| unchanged | 1 `description_changed`, `check` exits 1 | no drift |
+| twins listed in the other order | 1 `description_changed`, lockfile bytes differ | no drift, same bytes |
+| one twin removed | 1 `description_changed` | 1 `removed` |
+| a third twin added | 2 `description_changed` | 1 `added` |
+| one twin rewritten | 1 `description_changed` | the same |
+
+`regress_2026_12_24_test.go` fails on v0.16.0 in 4 of 5 cases plus the
+lockfile-order check. A mutation pass (no matching of identical twins first,
+no tie-break in the lock's sort, no `removed` for a leftover twin) turns it
+red, 3 of 3. mcpvet does not report the shared name itself as a finding: no
+current client has been shown to fail on it.
+
 ### URL elicitation is not a rejection (2026-12-22)
 
 MCP 2025-11-25 lets a tool answer `-32042` (`URLElicitationRequiredError`): the
@@ -791,6 +816,10 @@ claude plugin eval . --ablation with-without --no-publish
   answered with a decline. A tool that keeps asking past the SDK's 10
   retries, or asks for sampling, is still listed under `not fuzzed` and none
   of its bugs are seen.
+- **Twins that both change are paired arbitrarily.** When several tools share
+  a name and more than one of them changes, the drift count and kinds are
+  right but which stored twin a rewrite is reported against is lockfile order
+  (2026-12-24).
 - **A tool behind a URL elicitation is not fuzzed past it.** A `-32042`
   answer is never completed, so what the tool does after the user signs in is
   not seen (2026-12-22).
