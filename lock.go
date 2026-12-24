@@ -1,13 +1,14 @@
 package mcpvet
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -67,7 +68,13 @@ func BuildLock(server ServerInfo, tools []ToolSurface) Lock {
 		tl.SchemaHash = hash(jsonToken(t.InputSchema))
 		l.Tools = append(l.Tools, tl)
 	}
-	sort.Slice(l.Tools, func(i, j int) bool { return l.Tools[i].Name < l.Tools[j].Name })
+	// Names SHOULD be unique, but a server may list twins: order them by their
+	// surface too, so the lockfile does not change when only the list order does.
+	slices.SortFunc(l.Tools, func(a, b ToolLock) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.DescriptionHash, b.DescriptionHash),
+			cmp.Compare(a.SchemaHash, b.SchemaHash), cmp.Compare(a.Required, b.Required),
+			cmp.Compare(a.TaskSupport, b.TaskSupport), cmp.Compare(a.Annotations, b.Annotations))
+	})
 	return l
 }
 
@@ -115,54 +122,85 @@ type Drift struct {
 }
 
 // Diff compares a stored lock against a freshly built one.
+//
+// Tools are paired by name. A server may list several tools under one name
+// (MCP says names SHOULD be unique, not MUST), so a twin that is unchanged is
+// first matched with its identical stored copy; only the twins left over are
+// compared, added or removed.
+// ponytail: leftover twins are paired in lockfile order, so when two twins of
+// one name both change, which rewrite is reported against which stored twin is
+// arbitrary; the drift count and kinds are still right.
 func Diff(old, new Lock) []Drift {
 	var out []Drift
-	oldByName := map[string]ToolLock{}
+	oldByName := map[string][]ToolLock{}
 	for _, t := range old.Tools {
-		oldByName[t.Name] = t
+		oldByName[t.Name] = append(oldByName[t.Name], t)
 	}
-	newByName := map[string]ToolLock{}
+	newCount := map[string]int{}
+	var changed []ToolLock
 	for _, t := range new.Tools {
-		newByName[t.Name] = t
-	}
-	for _, t := range new.Tools {
-		o, ok := oldByName[t.Name]
-		if !ok {
-			out = append(out, Drift{t.Name, "added", "tool is not in the lockfile"})
+		newCount[t.Name]++
+		if i := slices.Index(oldByName[t.Name], t); i >= 0 {
+			oldByName[t.Name] = slices.Delete(oldByName[t.Name], i, i+1)
 			continue
 		}
-		if o.DescriptionHash != t.DescriptionHash {
-			out = append(out, Drift{t.Name, "description_changed",
-				fmt.Sprintf("description rewritten (%d → %d chars) — review for injected instructions", o.DescriptionLen, t.DescriptionLen)})
-		}
-		if o.SchemaHash != t.SchemaHash {
-			detail := "input schema changed"
-			if o.SchemaShape != t.SchemaShape {
-				detail = fmt.Sprintf("input schema shape changed:\n    was: %s\n    now: %s",
-					shapeText(o.SchemaShape), shapeText(t.SchemaShape))
-			} else {
-				detail = "input schema bytes changed but shape is equivalent (docs/annotations only)"
+		changed = append(changed, t)
+	}
+	for _, t := range changed {
+		olds := oldByName[t.Name]
+		if len(olds) == 0 {
+			detail := "tool is not in the lockfile"
+			if n := newCount[t.Name]; n > 1 {
+				detail = fmt.Sprintf("the server now lists %d tools with this name, the lockfile fewer", n)
 			}
-			out = append(out, Drift{t.Name, "schema_changed", detail})
+			out = append(out, Drift{t.Name, "added", detail})
+			continue
 		}
-		if o.TaskSupport != t.TaskSupport {
-			out = append(out, Drift{t.Name, "task_support_changed",
-				fmt.Sprintf("execution.taskSupport %q → %q", taskText(o.TaskSupport), taskText(t.TaskSupport))})
-		}
-		if o.Annotations != "" && o.Annotations != t.Annotations {
-			out = append(out, Drift{t.Name, "annotations_changed", "tool annotations changed: " + hintChanges(o.Annotations, t.Annotations)})
-		}
-		if o.Required != t.Required {
-			out = append(out, Drift{t.Name, "required_changed",
-				fmt.Sprintf("required fields %q → %q", o.Required, t.Required)})
-		}
+		oldByName[t.Name] = olds[1:]
+		out = append(out, diffTool(olds[0], t)...)
 	}
 	for _, t := range old.Tools {
-		if _, ok := newByName[t.Name]; !ok {
-			out = append(out, Drift{t.Name, "removed", "tool disappeared from the server"})
+		if i := slices.Index(oldByName[t.Name], t); i >= 0 {
+			oldByName[t.Name] = slices.Delete(oldByName[t.Name], i, i+1)
+			detail := "tool disappeared from the server"
+			if n := newCount[t.Name]; n > 0 {
+				detail = fmt.Sprintf("one of the tools with this name disappeared; the server still lists %d", n)
+			}
+			out = append(out, Drift{t.Name, "removed", detail})
 		}
 	}
 	return append(out, diffSkills(old.Skills, new.Skills)...)
+}
+
+// diffTool compares one stored tool with the live tool it is paired with.
+func diffTool(o, t ToolLock) []Drift {
+	var out []Drift
+	if o.DescriptionHash != t.DescriptionHash {
+		out = append(out, Drift{t.Name, "description_changed",
+			fmt.Sprintf("description rewritten (%d → %d chars) — review for injected instructions", o.DescriptionLen, t.DescriptionLen)})
+	}
+	if o.SchemaHash != t.SchemaHash {
+		detail := "input schema changed"
+		if o.SchemaShape != t.SchemaShape {
+			detail = fmt.Sprintf("input schema shape changed:\n    was: %s\n    now: %s",
+				shapeText(o.SchemaShape), shapeText(t.SchemaShape))
+		} else {
+			detail = "input schema bytes changed but shape is equivalent (docs/annotations only)"
+		}
+		out = append(out, Drift{t.Name, "schema_changed", detail})
+	}
+	if o.TaskSupport != t.TaskSupport {
+		out = append(out, Drift{t.Name, "task_support_changed",
+			fmt.Sprintf("execution.taskSupport %q → %q", taskText(o.TaskSupport), taskText(t.TaskSupport))})
+	}
+	if o.Annotations != "" && o.Annotations != t.Annotations {
+		out = append(out, Drift{t.Name, "annotations_changed", "tool annotations changed: " + hintChanges(o.Annotations, t.Annotations)})
+	}
+	if o.Required != t.Required {
+		out = append(out, Drift{t.Name, "required_changed",
+			fmt.Sprintf("required fields %q → %q", o.Required, t.Required)})
+	}
+	return out
 }
 
 // Breaking reports whether a drift breaks callers (as opposed to a cosmetic
