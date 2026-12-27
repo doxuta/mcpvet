@@ -272,7 +272,7 @@ func main() {
 	// the SDK only registers a root of type "object", and a server that does
 	// not use it can send any root, such as a bare anyOf from a union type.
 	if raw := os.Getenv("MCPVET_ROOT_SCHEMA"); raw != "" {
-		var root map[string]any
+		var root any
 		if err := json.Unmarshal([]byte(raw), &root); err != nil {
 			log.Fatalf("MCPVET_ROOT_SCHEMA: %v", err)
 		}

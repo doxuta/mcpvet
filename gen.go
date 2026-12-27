@@ -147,7 +147,7 @@ type verdict func(map[string]any) (accept, known bool)
 // reference cycle that applies to the same instance ({"$ref":"#"}) instead of
 // overflowing the stack, but a chain of branching refs still runs for 2^n
 // steps, and a goroutine stuck in Validate cannot be stopped. So the validator
-// sees a tree that inlineRefs finished within refBudget and maxSchemaDepth, in
+// sees a tree that inlineRefsChecked finished within refBudget and maxSchemaDepth, in
 // which every $ref left over closes a cycle through a local pointer: a
 // recursive model, not a fan. Remote and anchor refs, $dynamicRef and
 // $recursiveRef still fall back to the generator's reading.
@@ -887,17 +887,12 @@ func dedupe(in []any) []any {
 // $defs reference each other repeatedly cannot blow up the process.
 const refBudget = 100000
 
-// inlineRefs replaces local "$ref"s with the schema they point at, so the rest
-// of the generator sees a plain schema tree. Remote refs and reference cycles
-// are left in place rather than followed — the schema is untrusted input.
-func inlineRefs(root map[string]any) map[string]any {
-	out, _ := inlineRefsChecked(root)
-	return out
-}
-
-// inlineRefsChecked is inlineRefs that also reports whether the pass finished:
-// false when refBudget or maxSchemaDepth cut it short and refs were left
-// unexpanded, as a fan of branching refs does.
+// inlineRefsChecked replaces local "$ref"s with the schema they point at, so
+// the rest of the generator sees a plain schema tree. Remote refs and reference
+// cycles are left in place rather than followed — the schema is untrusted
+// input. It also reports whether the pass finished: false when refBudget or
+// maxSchemaDepth cut it short and refs were left unexpanded, as a fan of
+// branching refs does.
 func inlineRefsChecked(root map[string]any) (map[string]any, bool) {
 	r := &refInliner{root: root, visiting: map[string]bool{}, budget: refBudget}
 	out, _ := r.walk(root, 0).(map[string]any)
