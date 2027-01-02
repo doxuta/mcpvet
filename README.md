@@ -84,7 +84,8 @@ skill is pinned, and `cmd/mcpvet/docs_test.go` fails on one that is not.
 
 `check` exits non-zero on **breaking** drift (tool removed, schema shape
 changed, new required field, description rewritten, a tool that now must be
-called as an MCP task, a flipped behaviour hint such as `idempotentHint`), on a tool whose input schema is not `type: "object"`
+called as an MCP task, a flipped behaviour hint such as `idempotentHint`, an
+output schema whose shape changed, appeared or disappeared), on a tool whose input schema is not `type: "object"`
 (`schema_not_object`: the agent sees no parameters), on an input schema whose
 root carries `anyOf`, `oneOf` or `allOf` (`root_combinator`: the Anthropic
 Messages API refuses it, see 2026-11-19) or describes an object without saying
@@ -307,6 +308,41 @@ claim `idempotentHint: true`, and all 14 claim `openWorldHint: false`. What it
 does not show: that pair already failed on schema drift, so the exit code is
 the same as before; the new lines say which trust claims changed. 1.0.0 and
 2.0.0 have identical surfaces, annotations included.
+
+### Output schemas are locked (2027-01-02)
+
+A client that has a tool's `outputSchema` validates the tool's
+`structuredContent` against it. mcpvet read `outputSchema` only for dangling
+refs (2026-10-27); the lockfile did not record it, so a server that changed a
+result field's type, or dropped the output schema, passed `check` with OK. The
+lock now stores its hash and shape (`none` for a tool without one). A shape
+change, an added or a removed output schema is an `output_schema_changed`
+breaking drift; a docs-only change is reported and does not fail.
+
+| | v0.16.1 | v0.17.0 |
+|---|---|---|
+| output field `temp` number → string | no drift, OK | `output_schema_changed`, exit 1 |
+| output schema added, or removed | no drift | `output_schema_changed`, exit 1 |
+| output schema docs-only edit | no drift | reported, not breaking |
+| `server-everything` 2.0.0 lock checked against 2.4.0 | 64 lines | 65: `get-structured-content` output schema bytes changed, shape equivalent |
+| lock older than annotations, twins, one dropped | `description_changed` that never happened + `removed` | `removed` |
+
+On the real server the change is docs-only, so the exit code is the same (that
+pair already fails on other drift). Of the 23 tools in `server-everything`
+2.4.0, 2 declare an output schema (`get-structured-content`,
+`get-header-params`). The last row is a second bug found on the way: twins
+were matched by the whole locked surface, so a lock written before a field
+existed matched none of them and they were paired in lockfile order. Fields a
+stored lock predates are now left out of that match.
+
+`regress_2027_01_02_test.go` fails on v0.16.1 in 7 tests (the four drift
+cases, the old-lock case, the twins case and an end-to-end `lock`/`check`
+against the test server). A mutation pass (shape change not breaking, the
+old-lock exception removed from twin matching for annotations and for output
+schemas, the old-lock guard dropped, `none` not recorded, a missing output
+schema decoded as `{}`, shapes not compared) turns it red, 7 of 7. Locks
+written by v0.16.1 or older keep working; re-lock to start recording output
+schemas.
 
 ### Timeouts and shutdown (2026-10-26)
 
@@ -888,8 +924,13 @@ claude plugin eval . --ablation with-without --no-publish
   that sanitize names first never see it. The fix on the server's side: `_` or
   `-` instead of the dot.
 - **stdio only.** No Streamable HTTP transport yet.
-- Output schemas, resources and prompts are not locked. Output schemas are
-  checked for `unresolved_ref` only.
+- Resources and prompts are not locked. Output schemas are locked since
+  v0.17.0; a lock written by v0.16.1 or older does not compare them until it
+  is re-locked.
+- **An output schema drift is not checked against real results.** mcpvet
+  reports that the schema changed; whether the server's `structuredContent`
+  still fits either version is not tested, and no client was run to show a
+  failure from a changed shape.
 - **`unresolved_ref` checks local JSON pointers (`#/...`) only.** Anchors
   (`#name`), remote refs and anything under a nested `$id` are skipped: their
   base is not the tool's own schema, so a miss would prove nothing.
@@ -923,6 +964,8 @@ chính JSON Schema của tool — hợp lệ, biên, và độc hại — để 
 nhận cả thứ mà schema của nó cấm, hoặc treo không trả lời. Từ v0.10.0,
 lockfile còn khóa cả các skill mà server phát qua MCP (frontmatter và manifest
 digest của từng file): server đổi nội dung skill hay thêm `allowed-tools` là
+`mcpvet check` fail. Từ v0.17.0, lockfile khóa cả `outputSchema` của từng
+tool: server đổi kiểu một trường kết quả, thêm hay bỏ output schema là
 `mcpvet check` fail.
 
 MIT © Xuan Tai Doan — built with an AI coding agent under human review.
