@@ -46,7 +46,16 @@ type ToolLock struct {
 	// read-only or idempotent tools), so a flip changes what the agent does.
 	// "" means the lock predates this field and is not compared.
 	Annotations string `json:"annotations,omitempty"`
+	// OutputSchemaHash and OutputSchemaShape record the tool's outputSchema,
+	// which clients validate structuredContent against; both are "none" when
+	// the tool has none. "" means the lock predates these fields (v0.16.1 and
+	// older) and they are not compared.
+	OutputSchemaHash  string `json:"output_schema_sha256,omitempty"`
+	OutputSchemaShape string `json:"output_schema_shape,omitempty"`
 }
+
+// noOutputSchema marks a tool that declares no outputSchema.
+const noOutputSchema = "none"
 
 const lockVersion = 1
 
@@ -66,6 +75,14 @@ func BuildLock(server ServerInfo, tools []ToolSurface) Lock {
 			tl.Required = strings.Join(s.required(), ",")
 		}
 		tl.SchemaHash = hash(jsonToken(t.InputSchema))
+		tl.OutputSchemaHash, tl.OutputSchemaShape = noOutputSchema, noOutputSchema
+		if t.OutputSchema != nil {
+			tl.OutputSchemaHash = hash(jsonToken(t.OutputSchema))
+			tl.OutputSchemaShape = "json " + jsonToken(t.OutputSchema)
+			if s, ok := asSchema(t.OutputSchema); ok {
+				tl.OutputSchemaShape = s.fingerprint()
+			}
+		}
 		l.Tools = append(l.Tools, tl)
 	}
 	// Names SHOULD be unique, but a server may list twins: order them by their
@@ -73,18 +90,20 @@ func BuildLock(server ServerInfo, tools []ToolSurface) Lock {
 	slices.SortFunc(l.Tools, func(a, b ToolLock) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.DescriptionHash, b.DescriptionHash),
 			cmp.Compare(a.SchemaHash, b.SchemaHash), cmp.Compare(a.Required, b.Required),
-			cmp.Compare(a.TaskSupport, b.TaskSupport), cmp.Compare(a.Annotations, b.Annotations))
+			cmp.Compare(a.TaskSupport, b.TaskSupport), cmp.Compare(a.Annotations, b.Annotations),
+			cmp.Compare(a.OutputSchemaHash, b.OutputSchemaHash))
 	})
 	return l
 }
 
 // ToolSurface is the part of an MCP tool mcpvet inspects.
 type ToolSurface struct {
-	Name        string
-	Description string
-	InputSchema any
-	TaskSupport string // execution.taskSupport; "" when absent or "forbidden"
-	Annotations *Hints // nil when the server sent none
+	Name         string
+	Description  string
+	InputSchema  any
+	TaskSupport  string // execution.taskSupport; "" when absent or "forbidden"
+	Annotations  *Hints // nil when the server sent none
+	OutputSchema any    // nil when the server sent none
 }
 
 // Hints are the four behaviour hints of an MCP tool's annotations; nil means
@@ -117,7 +136,7 @@ func (h *Hints) String() string {
 // server-supplied value inside it is already escaped, so it prints as-is.
 type Drift struct {
 	Tool   string `json:"tool"`
-	Kind   string `json:"kind"` // added, removed, description_changed, schema_changed, required_changed
+	Kind   string `json:"kind"` // added, removed, description_changed, schema_changed, output_schema_changed, required_changed, ...
 	Detail string `json:"detail"`
 }
 
@@ -140,7 +159,7 @@ func Diff(old, new Lock) []Drift {
 	var changed []ToolLock
 	for _, t := range new.Tools {
 		newCount[t.Name]++
-		if i := slices.Index(oldByName[t.Name], t); i >= 0 {
+		if i := slices.IndexFunc(oldByName[t.Name], func(o ToolLock) bool { return sameSurface(o, t) }); i >= 0 {
 			oldByName[t.Name] = slices.Delete(oldByName[t.Name], i, i+1)
 			continue
 		}
@@ -172,6 +191,20 @@ func Diff(old, new Lock) []Drift {
 	return append(out, diffSkills(old.Skills, new.Skills)...)
 }
 
+// sameSurface reports whether a live tool is unchanged from a stored one,
+// ignoring the fields the stored lock predates (diffTool does not compare
+// them either). Without that, no tool in an older lock matched its twin
+// exactly, and twins were paired in lockfile order.
+func sameSurface(o, t ToolLock) bool {
+	if o.Annotations == "" {
+		t.Annotations = ""
+	}
+	if o.OutputSchemaHash == "" {
+		t.OutputSchemaHash, t.OutputSchemaShape = "", ""
+	}
+	return o == t
+}
+
 // diffTool compares one stored tool with the live tool it is paired with.
 func diffTool(o, t ToolLock) []Drift {
 	var out []Drift
@@ -189,6 +222,14 @@ func diffTool(o, t ToolLock) []Drift {
 		}
 		out = append(out, Drift{t.Name, "schema_changed", detail})
 	}
+	if o.OutputSchemaHash != "" && o.OutputSchemaHash != t.OutputSchemaHash {
+		detail := "output schema bytes changed but shape is equivalent (docs/annotations only)"
+		if o.OutputSchemaShape != t.OutputSchemaShape {
+			detail = fmt.Sprintf("output schema shape changed:\n    was: %s\n    now: %s",
+				shapeText(o.OutputSchemaShape), shapeText(t.OutputSchemaShape))
+		}
+		out = append(out, Drift{t.Name, "output_schema_changed", detail})
+	}
 	if o.TaskSupport != t.TaskSupport {
 		out = append(out, Drift{t.Name, "task_support_changed",
 			fmt.Sprintf("execution.taskSupport %q → %q", taskText(o.TaskSupport), taskText(t.TaskSupport))})
@@ -205,14 +246,16 @@ func diffTool(o, t ToolLock) []Drift {
 
 // Breaking reports whether a drift breaks callers (as opposed to a cosmetic
 // change): removals, schema shape changes, new required fields, and a change
-// in whether the tool must be called as an MCP task, and any annotation flip
-// (clients decide retries and approval prompts from the hints).
+// in whether the tool must be called as an MCP task, any annotation flip
+// (clients decide retries and approval prompts from the hints), and an output
+// schema whose shape changed, appeared or disappeared (clients validate
+// structuredContent against it).
 func (d Drift) Breaking() bool {
 	switch d.Kind {
 	case "removed", "required_changed", "task_support_changed", "annotations_changed",
 		"skill_removed", "skill_frontmatter_changed", "skill_files_changed":
 		return true
-	case "schema_changed":
+	case "schema_changed", "output_schema_changed":
 		return strings.Contains(d.Detail, "shape changed")
 	case "description_changed":
 		return true // descriptions steer the model; treat rewrites as breaking

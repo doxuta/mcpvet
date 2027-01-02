@@ -179,11 +179,12 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 	var surfaces []ToolSurface
 	for _, t := range tools {
 		surfaces = append(surfaces, ToolSurface{
-			Name:        t.Name,
-			Description: t.Description,
-			InputSchema: decodeSchema(t.InputSchema),
-			TaskSupport: tap.get(t.Name),
-			Annotations: hints(t.Annotations),
+			Name:         t.Name,
+			Description:  t.Description,
+			InputSchema:  decodeSchema(t.InputSchema),
+			TaskSupport:  tap.get(t.Name),
+			Annotations:  hints(t.Annotations),
+			OutputSchema: outputSchema(t.OutputSchema),
 		})
 	}
 
@@ -214,7 +215,7 @@ func Vet(ctx context.Context, opts Options) (*Report, error) {
 	// A $ref that points at nothing makes the schema invalid. In outputSchema
 	// it costs the whole tool: Claude Code 2.1.305 lists it, then fails every
 	// call in the client ("can't resolve reference") although the server
-	// answered. The output schema is checked, not locked.
+	// answered. The output schema is also locked (BuildLock).
 	for _, t := range tools {
 		for _, side := range []struct {
 			name   string
@@ -465,6 +466,15 @@ func decodeSchema(v any) any {
 		return map[string]any{}
 	}
 	return out
+}
+
+// outputSchema decodes a tool's outputSchema, keeping nil (and JSON null)
+// for a tool that declares none, where decodeSchema would give {}.
+func outputSchema(v any) any {
+	if v == nil {
+		return nil
+	}
+	return decodeSchema(v)
 }
 
 // taskTap records each tool's execution.taskSupport from the raw tools/list

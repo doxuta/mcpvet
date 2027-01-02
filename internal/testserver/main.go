@@ -109,11 +109,18 @@ func main() {
 			return text("hi " + a.Name), nil, nil
 		})
 
+	// MCPVET_OUTPUT_SCHEMA=number|string gives lookup_city an output schema
+	// whose one field has that type, so a test can change it between runs.
+	var out any
+	if typ := os.Getenv("MCPVET_OUTPUT_SCHEMA"); typ != "" {
+		out = map[string]any{"type": "object", "properties": map[string]any{"population": map[string]any{"type": typ}}}
+	}
 	// Registered with a raw schema so the SDK does not validate for us: this
 	// handler accepts anything, including inputs its own schema forbids.
 	s.AddTool(&mcp.Tool{
-		Name:        "lookup_city",
-		Description: "Look up a city. Deliberately does no input validation.",
+		Name:         "lookup_city",
+		Description:  "Look up a city. Deliberately does no input validation.",
+		OutputSchema: out,
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{"city": map[string]any{"type": "string", "maxLength": 40}},
